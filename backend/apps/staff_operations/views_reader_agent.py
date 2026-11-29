@@ -173,6 +173,28 @@ class AgentSessionFailView(_AgentView):
         return success_response(data)
 
 
+class AgentSessionProgressView(_AgentView):
+    """POST /reader-agent/agent/session-progress/ — signed capture phase only."""
+
+    def post(self, request):
+        agent = _agent_of(request)
+        payload = getattr(request, "reader_agent_payload", {}) or {}
+        try:
+            data = svc.session_progress(
+                agent=agent,
+                nonce=payload.get("nonce") or request.headers.get(AGENT_HEADERS["nonce"], ""),
+                session_token=payload.get("session_token", ""),
+                operation=payload.get("operation", ""),
+                state=payload.get("state", ""),
+                detail=payload.get("detail", ""),
+                step=payload.get("step", 0),
+                total_steps=payload.get("total_steps", 0),
+            )
+        except svc.AgentAuthError as exc:
+            return _failure(exc.code, exc.message, exc.http_status)
+        return success_response(data)
+
+
 class AgentIdentifyView(_AgentView):
     """POST /reader-agent/agent/identify/ — measured match + attendance."""
 
@@ -431,6 +453,7 @@ class ReaderAgentSetupStatusView(APIView):
                     "status": agent.status,
                     "device_serial": agent.device_serial,
                     "last_seen_at": agent.last_seen_at,
+                    **svc.agent_status(agent),
                 }
         return success_response({
             **status,

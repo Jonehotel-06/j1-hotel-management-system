@@ -1,0 +1,19 @@
+{
+  "_readme": "Copy this file to vendor-manifest.json and point it at AUTHORIZED HID/DigitalPersona packages you obtained through your vendor/license channel. Fill sha256 with the hash published by the vendor or computed from the official package. The installer refuses unsigned/unrecognized packages and never downloads DLLs from unofficial sites. Paths are relative to this prerequisites folder unless absolute.",
+  "sdk": {
+    "file": "UareU_SDK_RTE_Windows.msi",
+    "sha256": "",
+    "installer": "msiexec.exe",
+    "arguments": ["/i", "{package}"],
+    "success_codes": [0, 3010],
+    "note": "Authorized DigitalPersona U.are.U SDK/RTE for Windows providing dpfpdd.dll and dpfj.dll. Match x64/x86 to the agent Python."
+  },
+  "driver": {
+    "file": "DP4500_Legacy_Driver_4.1.1.221.zip",
+    "sha256": "",
+    "installer": "",
+    "arguments": [],
+    "success_codes": [0, 3010],
+    "note": "HID DigitalPersona 4500 legacy (non-WBF) driver. For a ZIP, set installer to the extracted setup_x64.msi/setup_x86.msi or the vendor setup executable and arguments accordingly. Used only with -RepairDriver."
+  }
+}

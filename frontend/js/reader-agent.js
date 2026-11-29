@@ -41,7 +41,8 @@
   /* Build stamp. It is rendered into the panel (data-jone-reader-agent-version)
      so "is the live page running this build?" is answerable from the screen
      itself, without devtools and without trusting a repository listing. */
-  var VERSION = "1.1.38";
+  var VERSION = "1.2.0";
+  var REPAIR_STAMP = "2026-11-29-dp4500-repair";
 
   var ROUTES = {
     sessions: "/api/admin/staff-operations/reader-agent/sessions/",
@@ -81,7 +82,15 @@
     },
     sdk_unavailable: {
       badge: "Reader software missing",
-      detail: "The DigitalPersona reader software (U.are.U SDK) is not installed on this computer or does not match Python bitness. See the fingerprint setup guide."
+      detail: "The DigitalPersona reader software (U.are.U SDK/RTE) is not installed on this computer. The USB driver alone is not enough. Run the reader-agent installer with the authorized vendor SDK/RTE package."
+    },
+    sdk_incompatible: {
+      badge: "Reader software incompatible",
+      detail: "The DigitalPersona SDK runtime does not match this agent (for example 32-bit DLLs with 64-bit Python, or an SDK without the dpfpdd/dpfj API). Install the matching authorized U.are.U SDK/RTE."
+    },
+    reader_not_ready: {
+      badge: "Reader not ready",
+      detail: "The reader agent is running, but the fingerprint reader is not initialised, open and capture-ready yet. Do not place a finger until this says Reader ready."
     },
     driver_mode_mismatch: {
       badge: "Driver mode incompatible",
@@ -104,8 +113,40 @@
       detail: "Place the staff member's finger flat on the DigitalPersona 4500 when asked."
     },
     busy: {
-      badge: "Reading fingerprint",
+      badge: "Reader busy",
       detail: "The reader is in use. Wait for the current read to finish."
+    },
+    waiting_finger: {
+      badge: "Waiting for fingerprint",
+      detail: "Place the staff member's finger flat on the DigitalPersona 4500 sensor and hold it still."
+    },
+    finger_detected: {
+      badge: "Finger detected",
+      detail: "Finger detected. Hold it still while the reader captures the image."
+    },
+    capturing: {
+      badge: "Capturing fingerprint",
+      detail: "Capturing the fingerprint image from the sensor."
+    },
+    processing: {
+      badge: "Processing fingerprint",
+      detail: "Extracting fingerprint features and comparing them with enrolled staff."
+    },
+    captured: {
+      badge: "Fingerprint captured",
+      detail: "The fingerprint image was captured. Processing the result."
+    },
+    matched: {
+      badge: "Fingerprint matched",
+      detail: "A matching enrolled fingerprint was found. Waiting for the server to verify and record the action."
+    },
+    not_matched: {
+      badge: "No fingerprint match",
+      detail: "No enrolled staff member matched this fingerprint."
+    },
+    capture_timeout: {
+      badge: "Capture timed out",
+      detail: "No usable fingerprint was read in time. Press the action button and try again."
     },
     agent_missing: {
       badge: "Reader agent not running",
@@ -138,8 +179,14 @@
     ALREADY_ENROLLED: "This staff member already has an active or pending fingerprint. Revoke it first if replacing their finger.",
     READER_NOT_CONNECTED: "No DigitalPersona 4500 reader was detected. Check the USB cable and try again.",
     DRIVER_MODE_MISMATCH: "The reader is using the Windows Hello (WBF) driver instead of the DigitalPersona legacy driver.",
-    SDK_UNAVAILABLE: "The DigitalPersona U.are.U SDK is missing or does not match Python bitness on this PC.",
-    SERVICE_UNAVAILABLE: "The DigitalPersona Authentication Service (DpHost) is not running on this PC.",
+    SDK_UNAVAILABLE: "The DigitalPersona U.are.U SDK/RTE is missing on this PC. The USB driver alone is not enough; run the reader-agent installer with the authorized vendor SDK/RTE.",
+    SDK_INCOMPATIBLE: "The DigitalPersona SDK runtime does not match this agent (architecture or API version). Install the matching authorized U.are.U SDK/RTE.",
+    SERVICE_UNAVAILABLE: "The DigitalPersona device interface/service did not initialise on this PC. Check the U.are.U runtime and driver service.",
+    CAPTURE_FAILED: "The reader could not capture a usable fingerprint image. Try again, and clean the sensor if needed.",
+    FMD_FAILED: "Fingerprint features could not be extracted from the captured image. Place the fingertip flat and try again.",
+    IDENTIFY_FAILED: "The fingerprint could not be compared with enrolled templates. Try again.",
+    COMPARE_FAILED: "The fingerprint comparison failed. Try again.",
+    ENROLL_FAILED: "The enrolment capture failed on the reader. Try again.",
     CAPTURE_TIMEOUT: "Timed out waiting for a finger on the scanner. Try again.",
     CAPTURE_QUALITY: "The fingerprint read was not clear enough. Wipe the glass gently and press the finger flat.",
     READER_DISCONNECTED: "The reader was unplugged during the scan. Reconnect it and try again.",
@@ -238,6 +285,16 @@
     detail.setAttribute("role", "status");
     detail.setAttribute("aria-live", "polite");
 
+    /* Granular, observed state. These chips never infer readiness from a
+       process start or a USB plug: they render what the signed agent heartbeat
+       actually proved (agent running, reader connected/open/ready, SDK, driver). */
+    var chips = el("div", "reader-agent-chips");
+    chips.style.display = "flex";
+    chips.style.flexWrap = "wrap";
+    chips.style.gap = "0.35rem";
+    chips.style.margin = "0.35rem 0 0.65rem";
+    chips.setAttribute("aria-label", "Fingerprint reader status");
+
     var actions = el("div", "reader-agent-actions");
     var setupButton = el("button", "btn btn-sm btn-outline", "Set up fingerprint reader on this computer");
     setupButton.type = "button";
@@ -277,6 +334,7 @@
 
     host.appendChild(head);
     host.appendChild(detail);
+    host.appendChild(chips);
     if (fingerSelect) {
       var fingerRow = el("div", "reader-agent-finger");
       fingerRow.style.marginBottom = "0.5rem";
@@ -295,14 +353,55 @@
       var text = STATE_TEXT[state] || STATE_TEXT.not_connected;
       badge.textContent = (override && override.badge) || text.badge;
       var badgeTone = "badge-warning";
-      if (state === "ready" || state === "success") badgeTone = "badge-success";
-      else if (state === "reading" || state === "waiting_finger" || state === "initializing") badgeTone = "badge-info";
+      if (state === "ready" || state === "success" || state === "matched") badgeTone = "badge-success";
+      else if (state === "reading" || state === "waiting_finger" || state === "finger_detected" ||
+               state === "capturing" || state === "processing" || state === "captured" ||
+               state === "initializing") badgeTone = "badge-info";
       else if (state === "failed" || state === "offline" || state === "backend_unavailable" ||
                state === "driver_mode_mismatch" || state === "sdk_unavailable" ||
-               state === "service_unavailable" || state === "agent_missing") badgeTone = "badge-danger";
+               state === "sdk_incompatible" || state === "service_unavailable" ||
+               state === "agent_missing" || state === "not_matched" ||
+               state === "capture_timeout") badgeTone = "badge-danger";
       badge.className = "badge " + badgeTone;
       detail.textContent = (override && override.detail) || text.detail;
       host.setAttribute("data-state", state);
+    }
+
+    function chip(label, value, tone) {
+      var node = el("span", "badge " + (tone || "badge-muted"), label + ": " + value);
+      node.style.fontSize = "0.72rem";
+      return node;
+    }
+
+    function agentReaderReady(live) {
+      if (!live) return false;
+      if (live.reader_ready === true) return true;
+      if (live.reader_ready === false) return false;
+      /* Older servers/agents did not send reader_ready. Keep them usable, but
+         the repaired server always sends the explicit proven flag. */
+      var status = String(live.device_status || "").toLowerCase();
+      return status === "ready" || status === "connected";
+    }
+
+    function renderChips(live, captureState) {
+      while (chips.firstChild) chips.removeChild(chips.firstChild);
+      if (!live) {
+        chips.appendChild(chip("Agent", "not set up", "badge-muted"));
+        return;
+      }
+      var running = !!(live.agent_running || live.online);
+      var ready = agentReaderReady(live);
+      var connected = !!(live.reader_connected || live.usb_present || live.reader_open || ready);
+      var sdk = live.sdk_available === true ? "available" : (live.sdk_available === false ? "missing" : "unknown");
+      var driver = live.driver_mode || "UNKNOWN";
+      chips.appendChild(chip("Agent", running ? "running" : "stopped", running ? "badge-success" : "badge-danger"));
+      chips.appendChild(chip("Reader", connected ? "connected" : "not connected", connected ? "badge-success" : "badge-warning"));
+      chips.appendChild(chip("SDK", sdk, sdk === "available" ? "badge-success" : "badge-danger"));
+      chips.appendChild(chip("Driver", driver, driver === "LEGACY_SDK" ? "badge-success" : (driver === "WBF" ? "badge-danger" : "badge-muted")));
+      chips.appendChild(chip("Ready", ready ? "yes" : "no", ready ? "badge-success" : "badge-warning"));
+      if (captureState && captureState !== "idle") {
+        chips.appendChild(chip("Capture", String(captureState).replace(/_/g, " "), "badge-info"));
+      }
     }
 
     function setDisabled(disabled) {
@@ -359,13 +458,16 @@
       currentAgent = live || null;
       if (!live) {
         say("not_provisioned");
+        renderChips(null);
         renderSetupAffordance();
         startButton.hidden = true;
         revokeButton.hidden = true;
         return null;
       }
-      if (!live.online) {
+      var running = !!(live.agent_running || live.online);
+      if (!running) {
         say("agent_missing");
+        renderChips(live);
         renderSetupAffordance();
         startButton.hidden = false;
         revokeButton.hidden = !(setupStatus && setupStatus.can_provision && live.reference);
@@ -375,20 +477,28 @@
       revokeButton.hidden = true;
       renderSetupAffordance();
       var status = String(live.device_status || "").toLowerCase();
-      if (live.driver_mode === "WBF") {
-        say("driver_mode_mismatch", { badge: "Driver mode incompatible", detail: STATE_TEXT.driver_mode_mismatch.detail });
-      } else if (status === "ready" || status === "connected") {
+      var ready = agentReaderReady(live);
+      renderChips(live, live.capture_state);
+      if (live.driver_mode === "WBF" && !ready) {
+        say("driver_mode_mismatch", { badge: "Driver mode incompatible", detail: live.detail || STATE_TEXT.driver_mode_mismatch.detail });
+      } else if (ready) {
         say("ready", { badge: "Reader ready", detail: STATE_TEXT.ready.detail + (live.device_serial ? " (serial " + live.device_serial + ")" : "") });
       } else if (status === "driver_mode_mismatch") {
-        say("driver_mode_mismatch");
+        say("driver_mode_mismatch", { detail: live.detail || STATE_TEXT.driver_mode_mismatch.detail });
       } else if (status === "sdk_unavailable") {
         say("sdk_unavailable", { badge: STATE_TEXT.sdk_unavailable.badge, detail: live.detail || STATE_TEXT.sdk_unavailable.detail });
+      } else if (status === "sdk_incompatible") {
+        say("sdk_incompatible", { badge: STATE_TEXT.sdk_incompatible.badge, detail: live.detail || STATE_TEXT.sdk_incompatible.detail });
       } else if (status === "service_unavailable") {
         say("service_unavailable", { badge: STATE_TEXT.service_unavailable.badge, detail: live.detail || STATE_TEXT.service_unavailable.detail });
       } else if (status === "busy") {
-        say("busy");
+        say("busy", { detail: live.detail || STATE_TEXT.busy.detail });
       } else if (status === "initializing") {
-        say("initializing");
+        say("initializing", { detail: live.detail || STATE_TEXT.initializing.detail });
+      } else if (status === "ready" || status === "connected") {
+        /* The agent is alive and claims ready, but the explicit proven
+           reader_ready flag is false. Never show READY in that case. */
+        say("reader_not_ready", { detail: live.detail || STATE_TEXT.reader_not_ready.detail });
       } else {
         say("not_connected", { badge: STATE_TEXT.not_connected.badge, detail: live.detail || STATE_TEXT.not_connected.detail });
       }
@@ -480,6 +590,24 @@
     }
 
     /* ------------------------------------------------------------- polling */
+    function pendingProgressView(progress, action) {
+      var state = String((progress && progress.state) || "").toLowerCase();
+      var detail = (progress && progress.detail) || "";
+      var step = progress && progress.step ? Number(progress.step) : 0;
+      var total = progress && progress.total_steps ? Number(progress.total_steps) : 0;
+      var prefix = (action === "ENROLL" && step && total) ? ("Scan " + step + " of " + total + ": ") : "";
+      if (state && STATE_TEXT[state]) {
+        return { state: state, badge: STATE_TEXT[state].badge, detail: prefix + (detail || STATE_TEXT[state].detail) };
+      }
+      if (action === "ENROLL") {
+        return {
+          state: "waiting_finger", badge: "Enrolling fingerprint",
+          detail: "Place the same finger flat on the sensor when prompted, lifting briefly between touches. The enrolment then waits for a supervisor's approval."
+        };
+      }
+      return { state: "waiting_finger", badge: "Waiting for fingerprint", detail: STATE_TEXT.waiting_finger.detail };
+    }
+
     async function poll(token, action, wasOnline) {
       var client = api();
       var deadline = startedAt + 150000; /* the API session itself expires in 120 s */
@@ -490,7 +618,7 @@
         ticks += 1;
         if (ticks === startupCheckTick) {
           var agent = await refreshAgent({ silent: true });
-          if (!agent || agent.online !== true) {
+          if (!agent || !(agent.agent_running || agent.online)) {
             stopPolling();
             setDisabled(false);
             startButton.hidden = false;
@@ -499,6 +627,13 @@
               detail: "Windows did not start the J-ONE reader agent on this computer in time, so no fingerprint could be read. " +
                 "Press “Start reader agent”; if it does not come online, install or re-run the reader agent installer on this PC once."
             });
+            return;
+          }
+          var agentStatus = String(agent.device_status || "").toLowerCase();
+          if (agent.reader_ready === false && agentStatus !== "initializing" && agentStatus !== "busy") {
+            stopPolling();
+            setDisabled(false);
+            renderAgentState(agent);
             return;
           }
         }
@@ -513,12 +648,13 @@
           var data = (response && response.data) || {};
           var status = String(data.status || "").toUpperCase();
           if (status === "PENDING") {
-            say("waiting_finger", {
-              badge: action === "ENROLL" ? "Enrolling fingerprint" : (ticks < 3 ? "Waiting for fingerprint" : "Reading fingerprint"),
-              detail: action === "ENROLL"
-                ? "Place the same finger flat on the sensor four times when prompted, lifting briefly between touches."
-                : "Place the staff member's finger flat on the DigitalPersona 4500 sensor and hold it still."
-            });
+            /* Render the agent's signed capture phase when it exists. Never
+               invent "Reading fingerprint" from elapsed ticks: a pending
+               session with no progress is still waiting for the reader. */
+            var progress = (data.result && data.result.progress) || null;
+            var view = pendingProgressView(progress, action);
+            say(view.state, { badge: view.badge, detail: view.detail });
+            renderChips(currentAgent, progress ? progress.state : (currentAgent && currentAgent.capture_state));
             if (ticks % 10 === 0) refreshAgent({ silent: true });
             return;
           }
@@ -687,25 +823,43 @@
       }
     }
 
-    function pollAgentReady(maxChecks) {
+    function pollAgentReady(maxChecks, opts) {
+      opts = opts || {};
+      var requireReady = !!opts.requireReady;
       var remaining = maxChecks || 8;
       var attempt = function () {
         refreshAgent().then(function (live) {
-          if (live && live.online) {
+          var running = !!(live && (live.agent_running || live.online));
+          var ready = agentReaderReady(live);
+          if (running && (!requireReady || ready)) {
             setDisabled(false);
+            if (requireReady && ready) {
+              say("ready", { badge: "Reader ready", detail: STATE_TEXT.ready.detail + (live.device_serial ? " (serial " + live.device_serial + ")" : "") });
+            }
             return;
           }
           remaining -= 1;
           if (remaining > 0) {
             window.setTimeout(attempt, 1000);
-          } else {
-            setDisabled(false);
-            if (!live || !live.online) {
-              say("agent_missing", {
-                badge: "Reader agent did not come online",
-                detail: "Windows did not respond to the reader-agent launch. Ensure the J-ONE Reader Agent installer (workstation_agent/install_reader_agent.bat) has been run once on this PC, then press “Start reader agent”."
-              });
-            }
+            return;
+          }
+          setDisabled(false);
+          if (!running) {
+            say("agent_missing", {
+              badge: "Reader agent did not come online",
+              detail: "Windows did not respond to the reader-agent launch. Ensure the J-ONE Reader Agent installer (workstation_agent/install_reader_agent.bat) has been run once on this PC, then press “Start reader agent”."
+            });
+            return;
+          }
+          /* The process started, but that is not a working scanner. Show the
+             exact SDK/driver/reader state instead of claiming success. */
+          renderAgentState(live);
+          if (requireReady && !ready) {
+            var base = (live && live.detail) || STATE_TEXT.reader_not_ready.detail;
+            say(host.getAttribute("data-state") || "reader_not_ready", {
+              badge: "Agent running — reader not ready",
+              detail: base + " The agent process is running, but the DigitalPersona 4500 is not capture-ready. Resolve the SDK/driver prerequisite and press Start reader agent again."
+            });
           }
         });
       };
@@ -740,7 +894,7 @@
             "success");
         }
         await refreshSetupStatus();
-        pollAgentReady(8);
+        pollAgentReady(12, { requireReady: true });
         return data;
       } catch (err) {
         setDisabled(false);
@@ -760,7 +914,9 @@
       setDisabled(true);
       say("initializing", { badge: "Starting reader agent", detail: "Asking Windows to start the J-ONE reader agent…" });
       launch(uri);
-      pollAgentReady(8);
+      /* Verify the actual reader, not just the process. If the SDK/driver is
+         missing the button must end in that exact state, never "ready". */
+      pollAgentReady(12, { requireReady: true });
     }
 
     async function revokeOfflineAgent() {
@@ -842,6 +998,7 @@
     });
 
     host.setAttribute("data-jone-reader-agent-version", VERSION);
+    host.setAttribute("data-jone-reader-agent-repair", REPAIR_STAMP);
     say("initializing");
     refreshAgent();
     refreshSetupStatus();

@@ -57,6 +57,7 @@ class AgentPaths:
         self.requests = self.root / "requests"
         self.logs = self.root / "logs"
         self.log_file = self.logs / "agent.log"
+        self.status_file = self.root / "agent_status.json"
         # Use Local\ so a standard non-elevated Windows 11 account can create
         # the mutex without SeCreateGlobalPrivilege (Global\ fails with
         # ERROR_ACCESS_DENIED on standard user logins and caused duplicate runs).
@@ -195,6 +196,18 @@ class AgentStore:
     def save_gallery(self, gallery: dict) -> None:
         payload = json.dumps(gallery, separators=(",", ":")).encode("utf-8")
         self._atomic_write(self.paths.gallery, protect(payload))
+
+    # -- local liveness (no biometric data) --------------------------------
+    def write_status(self, status: dict) -> None:
+        payload = json.dumps(status, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self._atomic_write(self.paths.status_file, payload)
+
+    def read_status(self) -> dict:
+        try:
+            data = json.loads(self.paths.status_file.read_text("utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
 
     # -- spool -------------------------------------------------------------
     def push_request(self, request: dict) -> Path:

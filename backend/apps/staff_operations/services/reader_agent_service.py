@@ -59,6 +59,12 @@ DEFAULT_CAPTURE_SKEW_SECONDS = 180
 # verification tables. Calibrate on site with the acceptance test in
 # tests/HARDWARE_ACCEPTANCE.md before going live; the API is the decider.
 DEFAULT_MATCH_THRESHOLD = 2_147_483
+#: Granular capture phases the native agent may report. They are UI/audit
+#: information only; they never authorise attendance or enrolment.
+CAPTURE_PROGRESS_STATES = {
+    "idle", "waiting_finger", "finger_detected", "capturing", "processing",
+    "captured", "matched", "not_matched", "capture_timeout", "failed",
+}
 ATTENDANCE_ACTIONS = {
     ReaderAgentSession.Action.CLOCK_IN,
     ReaderAgentSession.Action.CLOCK_OUT,
@@ -172,6 +178,11 @@ def _event_kind(kind: str) -> str:
     kind = str(kind or "").upper()
     if kind in ReaderAgentEvent.Kind.values:
         return kind
+    # Additive progress reports are authenticated with kind SESSION_PROGRESS
+    # but audited under the existing HEARTBEAT event kind, so no schema change
+    # is required. The signed kind itself is still verified exactly.
+    if kind == "SESSION_PROGRESS":
+        return ReaderAgentEvent.Kind.HEARTBEAT
     return ReaderAgentEvent.Kind.ERROR
 
 
@@ -486,8 +497,46 @@ def gallery_for_agent(*, agent: ReaderAgent, nonce: str, known_etag: str = "") -
     return {"etag": etag, "unchanged": False, "templates": rows}
 
 
+def _heartbeat_diagnostics(state: dict[str, Any]) -> dict[str, Any]:
+    """Keep only non-biometric diagnostic facts from the agent's SDK report."""
+    raw = state.get("diagnostics")
+    if not isinstance(raw, dict):
+        return {}
+    allowed = {
+        "sdk_available", "sdk_version", "sdk_dir", "missing_libraries", "usb_present",
+        "usb_instances", "driver_mode", "driver_service", "service_running", "service_name",
+        "problem_code", "detail", "python_arch", "sdk_arch", "os_arch", "reader_open",
+        "reader_initialized", "reader_ready", "device_status", "finger_detected",
+        "can_capture_image", "resolutions", "load_error", "init_rc", "open_rc", "status_rc",
+    }
+    clean: dict[str, Any] = {}
+    for key in allowed:
+        if key not in raw:
+            continue
+        value = raw[key]
+        if isinstance(value, str):
+            clean[key] = value[:300]
+        elif isinstance(value, (list, tuple)):
+            clean[key] = [str(item)[:120] for item in list(value)[:16]]
+        elif isinstance(value, (bool, int, float)) or value is None:
+            clean[key] = value
+    # Device descriptors are useful for support but are not biometric data.
+    devices = raw.get("devices")
+    if isinstance(devices, list):
+        clean["devices"] = [
+            {k: str(d.get(k, ""))[:120] for k in ("name", "vendor", "product", "serial", "firmware")}
+            for d in devices[:8] if isinstance(d, dict)
+        ]
+    return clean
+
+
 def heartbeat(*, agent: ReaderAgent, nonce: str, state: dict[str, Any]) -> dict[str, Any]:
-    """Record the agent's own view of the sensor (ready / driver / SDK)."""
+    """Record the agent's own view of the sensor (ready / driver / SDK).
+
+    Additive fields distinguish a running agent process from a connected,
+    initialised, opened, capture-ready reader. A heartbeat alone never makes
+    the reader ready: ``reader_ready`` must be explicitly proven by the agent.
+    """
     state = state if isinstance(state, dict) else {}
     status = str(state.get("device_status", "unknown"))[:40]
     driver_mode = str(state.get("driver_mode", "")).upper()
@@ -496,7 +545,10 @@ def heartbeat(*, agent: ReaderAgent, nonce: str, state: dict[str, Any]) -> dict[
     agent.device_serial = str(state.get("device_serial", "") or agent.device_serial)[:80]
     agent.sdk_version = str(state.get("sdk_version", "") or agent.sdk_version)[:40]
     agent.firmware = str(state.get("firmware", "") or agent.firmware)[:40]
+    if state.get("model"):
+        agent.model_name = str(state.get("model"))[:80]
     agent.last_seen_at = timezone.now()
+    reader_ready = bool(state.get("reader_ready", False)) and status == "ready"
     agent.last_heartbeat = {
         "device_status": status,
         "detail": str(state.get("detail", ""))[:300],
@@ -505,10 +557,18 @@ def heartbeat(*, agent: ReaderAgent, nonce: str, state: dict[str, Any]) -> dict[
         "agent_version": str(state.get("agent_version", ""))[:40],
         "python": str(state.get("python", ""))[:40],
         "hostname": str(state.get("hostname", ""))[:80],
+        # Additive granular state (old agents simply omit these).
+        "reader_ready": reader_ready,
+        "reader_open": bool(state.get("reader_open", False)),
+        "reader_initialized": bool(state.get("reader_initialized", False)),
+        "usb_present": bool(state.get("usb_present", False)),
+        "capture_state": str(state.get("capture_state", "idle"))[:40],
+        "busy": bool(state.get("busy", False)) or status == "busy",
+        "diagnostics": _heartbeat_diagnostics(state),
     }
-    agent.last_error = str(state.get("detail", ""))[:255] if status not in {"ready", "connected"} else ""
+    agent.last_error = "" if reader_ready else str(state.get("detail", ""))[:255]
     agent.save(update_fields=[
-        "driver_mode", "device_serial", "sdk_version", "firmware",
+        "driver_mode", "device_serial", "sdk_version", "firmware", "model_name",
         "last_seen_at", "last_heartbeat", "last_error", "updated_at",
     ])
     _close_event(agent=agent, nonce=nonce, outcome=status.upper()[:40], detail=agent.last_heartbeat)
@@ -517,6 +577,7 @@ def heartbeat(*, agent: ReaderAgent, nonce: str, state: dict[str, Any]) -> dict[
         "workstation": agent.workstation.reference if agent.workstation_id else "",
         "match_threshold": match_threshold(),
         "gallery_etag": current_gallery_etag(),
+        "session_progress": True,
     }
 
 
@@ -566,6 +627,67 @@ def fail_session_from_agent(
 
     _close_event(agent=agent, nonce=nonce, outcome=code, session=session, detail={"error": message})
     return {"session_token": session_token, "status": final_status, "error_code": code}
+
+
+def session_progress(
+    *,
+    agent: ReaderAgent,
+    nonce: str,
+    session_token: str,
+    operation: str,
+    state: str,
+    detail: str = "",
+    step: int = 0,
+    total_steps: int = 0,
+) -> dict[str, Any]:
+    """Record a signed, non-authoritative capture phase for the waiting browser.
+
+    This never consumes the session and never records attendance. It only lets
+    the UI say "finger detected" / "processing" instead of guessing from elapsed
+    time. The final IDENTIFY/ENROLL call remains the only decision point.
+    """
+    session = session_by_token(session_token)
+    if session is None:
+        raise AgentAuthError("SESSION_UNKNOWN", "Unknown fingerprint request.", 404)
+    state = str(state or "").strip().lower()[:40]
+    if state not in CAPTURE_PROGRESS_STATES:
+        raise AgentAuthError("PROGRESS_STATE_INVALID", "Unknown fingerprint capture phase.", 400)
+    operation = str(operation or "").strip().upper()[:40]
+    try:
+        step = max(0, min(int(step or 0), 100))
+        total_steps = max(0, min(int(total_steps or 0), 100))
+    except (TypeError, ValueError):
+        step, total_steps = 0, 0
+    progress = {
+        "operation": operation,
+        "state": state,
+        "detail": str(detail or "")[:300],
+        "step": step,
+        "total_steps": total_steps,
+        "updated_at": timezone.now().isoformat(),
+    }
+    with transaction.atomic():
+        locked = ReaderAgentSession.objects.select_for_update().get(pk=session.pk)
+        if locked.agent_id and locked.agent_id != agent.pk:
+            raise AgentAuthError("SESSION_AGENT_MISMATCH", "This fingerprint request belongs to another reader agent.", 409)
+        if locked.workstation_reference and agent.workstation_id and locked.workstation_reference != agent.workstation.reference:
+            raise AgentAuthError("SESSION_WORKSTATION_MISMATCH", "This fingerprint request belongs to another workstation.", 409)
+        if locked.status != ReaderAgentSession.Status.PENDING:
+            return {"session_token": session_token, "status": locked.status,
+                    "progress": (locked.result or {}).get("progress")}
+        if locked.expires_at <= timezone.now():
+            locked.status = ReaderAgentSession.Status.EXPIRED
+            locked.save(update_fields=["status", "updated_at"])
+            raise AgentAuthError("SESSION_EXPIRED", "This fingerprint request expired. Start the action again.", 409)
+        if operation and operation != locked.action:
+            raise AgentAuthError("SESSION_ACTION_MISMATCH", "This fingerprint request is for a different action.", 409)
+        result = dict(locked.result or {})
+        result["progress"] = progress
+        locked.result = result
+        locked.save(update_fields=["result", "updated_at"])
+        final_status = locked.status
+    _close_event(agent=agent, nonce=nonce, outcome="PROGRESS", session=session, detail=progress)
+    return {"session_token": session_token, "status": final_status, "progress": progress}
 
 
 def _assert_staff_eligible(staff: User) -> None:
@@ -959,6 +1081,16 @@ def _mirror_device_event(*, agent: ReaderAgent, nonce: str, staff: User, action:
 def agent_status(agent: ReaderAgent) -> dict[str, Any]:
     fresh_seconds = int(getattr(settings, "READER_AGENT_HEARTBEAT_STALE_SECONDS", 90))
     fresh = bool(agent.last_seen_at and (timezone.now() - agent.last_seen_at).total_seconds() <= fresh_seconds)
+    hb = agent.last_heartbeat or {}
+    device_status = hb.get("device_status", "unknown")
+    # A fresh heartbeat proves the agent process is alive, not that the sensor
+    # works. Readiness additionally requires the agent's proven open+ready SDK
+    # state. Older agents that only reported device_status keep working.
+    reader_ready = bool(fresh and hb.get("reader_ready", device_status == "ready") and device_status == "ready")
+    reader_open = bool(fresh and hb.get("reader_open", False))
+    reader_initialized = bool(fresh and hb.get("reader_initialized", False))
+    usb_present = bool(fresh and hb.get("usb_present", False))
+    reader_connected = bool(fresh and (usb_present or reader_open or device_status in {"ready", "busy"}))
     return {
         "reference": agent.reference,
         "label": agent.label,
@@ -972,7 +1104,19 @@ def agent_status(agent: ReaderAgent) -> dict[str, Any]:
         "sdk_version": agent.sdk_version,
         "last_seen_at": agent.last_seen_at,
         "online": fresh,
-        "device_status": (agent.last_heartbeat or {}).get("device_status", "unknown"),
-        "detail": (agent.last_heartbeat or {}).get("detail", ""),
+        "device_status": device_status,
+        "detail": hb.get("detail", ""),
         "last_error": agent.last_error,
+        # Additive granular state for the dashboard.
+        "agent_running": fresh,
+        "reader_connected": reader_connected,
+        "reader_initialized": reader_initialized,
+        "reader_open": reader_open,
+        "reader_ready": reader_ready,
+        "sdk_available": bool(fresh and hb.get("sdk_available", False)),
+        "usb_present": usb_present,
+        "capture_state": hb.get("capture_state", "idle"),
+        "busy": bool(hb.get("busy", False)) or device_status == "busy",
+        "agent_version": hb.get("agent_version", ""),
+        "diagnostics": hb.get("diagnostics", {}),
     }

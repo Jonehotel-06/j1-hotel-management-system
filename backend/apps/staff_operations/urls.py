@@ -69,6 +69,7 @@ urlpatterns = [
     path("reader-agent/agent/identify/", views_reader_agent.AgentIdentifyView.as_view(), name="reader-agent-identify"),
     path("reader-agent/agent/enroll/", views_reader_agent.AgentEnrollView.as_view(), name="reader-agent-enroll"),
     path("reader-agent/agent/session-fail/", views_reader_agent.AgentSessionFailView.as_view(), name="reader-agent-session-fail"),
+    path("reader-agent/agent/session-progress/", views_reader_agent.AgentSessionProgressView.as_view(), name="reader-agent-session-progress"),
     path("leave-requests/", views.LeaveRequestListCreateView.as_view(), name="leave-requests"),
     path("leave-requests/<str:reference>/", views.LeaveRequestDetailView.as_view(), name="leave-detail"),
     path("leave-requests/<str:reference>/review/", views.LeaveReviewView.as_view(), name="leave-review"),
