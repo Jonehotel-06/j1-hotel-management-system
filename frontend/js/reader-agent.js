@@ -41,8 +41,8 @@
   /* Build stamp. It is rendered into the panel (data-jone-reader-agent-version)
      so "is the live page running this build?" is answerable from the screen
      itself, without devtools and without trusting a repository listing. */
-  var VERSION = "1.2.0";
-  var REPAIR_STAMP = "2026-11-29-dp4500-repair";
+  var VERSION = "1.3.0";
+  var REPAIR_STAMP = "2026-11-29-dp4500-winusb";
 
   var ROUTES = {
     sessions: "/api/admin/staff-operations/reader-agent/sessions/",
@@ -82,11 +82,11 @@
     },
     sdk_unavailable: {
       badge: "Reader software missing",
-      detail: "The DigitalPersona reader software (U.are.U SDK/RTE) is not installed on this computer. The USB driver alone is not enough. Run the reader-agent installer with the authorized vendor SDK/RTE package."
+      detail: "The reader biometric engine is not available on this computer. Run the J-ONE reader-agent installer (install_reader_agent.bat) to set up the built-in WinUSB engine."
     },
     sdk_incompatible: {
       badge: "Reader software incompatible",
-      detail: "The DigitalPersona SDK runtime does not match this agent (for example 32-bit DLLs with 64-bit Python, or an SDK without the dpfpdd/dpfj API). Install the matching authorized U.are.U SDK/RTE."
+      detail: "The DigitalPersona SDK runtime does not match this agent (for example 32-bit DLLs with 64-bit Python, or an SDK without the dpfpdd/dpfj API). Re-run install_reader_agent.bat as Administrator to use Windows' built-in WinUSB driver."
     },
     reader_not_ready: {
       badge: "Reader not ready",
@@ -94,7 +94,7 @@
     },
     driver_mode_mismatch: {
       badge: "Driver mode incompatible",
-      detail: "The reader is plugged in but Windows is using the Windows Hello (WBF) driver, which the reader software cannot use. Switch to the DigitalPersona 4500 legacy driver."
+      detail: "The reader is plugged in but Windows is using the Windows Hello (WBF) driver or an unbound USB driver. Run workstation_agent\\install_reader_agent.bat as Administrator once to switch to Windows' built-in WinUSB driver."
     },
     service_unavailable: {
       badge: "Reader service stopped",
@@ -178,9 +178,9 @@
     NO_ENROLLED_STAFF: "No staff member has an approved fingerprint yet. Enrol and approve a fingerprint first.",
     ALREADY_ENROLLED: "This staff member already has an active or pending fingerprint. Revoke it first if replacing their finger.",
     READER_NOT_CONNECTED: "No DigitalPersona 4500 reader was detected. Check the USB cable and try again.",
-    DRIVER_MODE_MISMATCH: "The reader is using the Windows Hello (WBF) driver instead of the DigitalPersona legacy driver.",
-    SDK_UNAVAILABLE: "The DigitalPersona U.are.U SDK/RTE is missing on this PC. The USB driver alone is not enough; run the reader-agent installer with the authorized vendor SDK/RTE.",
-    SDK_INCOMPATIBLE: "The DigitalPersona SDK runtime does not match this agent (architecture or API version). Install the matching authorized U.are.U SDK/RTE.",
+    DRIVER_MODE_MISMATCH: "The reader is using the Windows Hello (WBF) driver or an unbound USB driver. Run install_reader_agent.bat as Administrator once to switch to Windows' built-in WinUSB driver.",
+    SDK_UNAVAILABLE: "The reader biometric engine is not installed cleanly on this PC. Re-run install_reader_agent.bat.",
+    SDK_INCOMPATIBLE: "The DigitalPersona SDK runtime does not match this agent (architecture or API version). Re-run install_reader_agent.bat as Administrator to switch to the built-in WinUSB engine.",
     SERVICE_UNAVAILABLE: "The DigitalPersona device interface/service did not initialise on this PC. Check the U.are.U runtime and driver service.",
     CAPTURE_FAILED: "The reader could not capture a usable fingerprint image. Try again, and clean the sensor if needed.",
     FMD_FAILED: "Fingerprint features could not be extracted from the captured image. Place the fingertip flat and try again.",
@@ -397,7 +397,7 @@
       chips.appendChild(chip("Agent", running ? "running" : "stopped", running ? "badge-success" : "badge-danger"));
       chips.appendChild(chip("Reader", connected ? "connected" : "not connected", connected ? "badge-success" : "badge-warning"));
       chips.appendChild(chip("SDK", sdk, sdk === "available" ? "badge-success" : "badge-danger"));
-      chips.appendChild(chip("Driver", driver, driver === "LEGACY_SDK" ? "badge-success" : (driver === "WBF" ? "badge-danger" : "badge-muted")));
+      chips.appendChild(chip("Driver", driver, (driver === "WINUSB" || driver === "LEGACY_SDK") ? "badge-success" : (driver === "WBF" ? "badge-danger" : "badge-muted")));
       chips.appendChild(chip("Ready", ready ? "yes" : "no", ready ? "badge-success" : "badge-warning"));
       if (captureState && captureState !== "idle") {
         chips.appendChild(chip("Capture", String(captureState).replace(/_/g, " "), "badge-info"));

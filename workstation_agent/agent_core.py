@@ -214,6 +214,8 @@ class ReaderAgentCore:
             return STATE_SERVICE_UNAVAILABLE, getattr(report, "detail", "") or "The DigitalPersona device interface did not initialise."
         if not getattr(report, "usb_present", False) and not getattr(report, "devices", []):
             return STATE_NOT_CONNECTED, getattr(report, "detail", "") or "No fingerprint reader is connected."
+        if getattr(report, "device_status", None) == 1:
+            return STATE_BUSY, getattr(report, "detail", "") or "The reader is busy with another operation."
         if getattr(report, "usb_present", False) and not getattr(report, "devices", []):
             return STATE_DRIVER_MODE_MISMATCH, getattr(report, "detail", "") or "The reader is plugged in but the SDK cannot use it."
         return STATE_ERROR, getattr(report, "detail", "") or "The reader is not ready."

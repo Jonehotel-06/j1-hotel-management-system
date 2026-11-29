@@ -419,7 +419,7 @@ test("a mounted panel marks its host, so the deployment check works on every pag
   await flush();
   assert.equal(app.host.getAttribute("data-jone-reader-agent-host"), "explicit",
     "an explicitly mounted host must still be identifiable");
-  assert.equal(app.host.getAttribute("data-jone-reader-agent-version"), "1.2.0");
+  assert.equal(app.host.getAttribute("data-jone-reader-agent-version"), "1.3.0");
   assert.equal(app.host.getAttribute("data-jone-reader-agent"), "mounted");
 });
 

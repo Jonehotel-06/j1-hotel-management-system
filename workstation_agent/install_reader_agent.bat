@@ -1,10 +1,11 @@
 @echo off
 REM J-ONE Reader Agent -- double-click install for the reception PC (Windows 10/11).
-REM Run ONCE when the computer is set up. The installer verifies the vendor SDK,
-REM driver mode, architecture, and actual reader readiness before reporting success.
+REM Installs isolated Python if missing, binds Windows' signed inbox WinUSB
+REM driver (no paid SDK license required), and verifies reader readiness before
+REM reporting success.
 setlocal
 cd /d "%~dp0"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install_reader_agent.ps1" %*
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install_reader_agent.ps1" -AllowPythonDownload %*
 set "EXITCODE=%ERRORLEVEL%"
 echo.
 if not "%EXITCODE%"=="0" (

@@ -169,6 +169,22 @@ class GranularStatusTests(ReaderAgentRepairBase):
         self.assertTrue(agent["agent_running"])
         self.assertEqual(agent["capture_state"], "idle")
 
+    def test_winusb_driver_mode_heartbeat_marks_reader_ready(self):
+        response = self.heartbeat({
+            "device_status": "ready", "reader_ready": True, "reader_open": True,
+            "reader_initialized": True, "usb_present": True, "sdk_available": True,
+            "driver_mode": "WINUSB", "sdk_version": "Open-URU4000 (WinUSB) 1.0",
+            "detail": "DigitalPersona 4500 is open via WinUSB.",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.agent.refresh_from_db()
+        self.assertEqual(self.agent.driver_mode, "WINUSB")
+        self.assertEqual(self.agent.last_error, "")
+        status = svc.agent_status(self.agent)
+        self.assertEqual(status["driver_mode"], "WINUSB")
+        self.assertTrue(status["reader_ready"])
+        self.assertEqual(status["capture_state"], "idle")
+
 
 class SessionProgressTests(ReaderAgentRepairBase):
     def test_signed_progress_updates_pending_session_without_consuming_it(self):

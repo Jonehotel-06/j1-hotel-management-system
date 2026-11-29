@@ -195,3 +195,18 @@ test("Start reader agent ends in the exact SDK problem when the reader is not re
   assert.match(app.badgeText(), /Agent running — reader not ready/);
   assert.match(app.text(), /not found/);
 });
+
+test("WINUSB zero-SDK driver mode renders as ready with success driver chip", async () => {
+  const app = boot({
+    get: () => ({ data: [{
+      reference: "RAG-1", online: true, agent_running: true, reader_ready: true,
+      reader_open: true, reader_initialized: true, usb_present: true, sdk_available: true,
+      driver_mode: "WINUSB", device_status: "ready", device_serial: "SN-WINUSB",
+    }] }),
+  });
+  await flush();
+  assert.equal(app.state(), "ready");
+  assert.match(app.badgeText(), /Reader ready/);
+  assert.match(app.chipsText(), /Driver: WINUSB/);
+  assert.match(app.chipsText(), /Ready: yes/);
+});

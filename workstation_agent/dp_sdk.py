@@ -1,16 +1,19 @@
-"""DigitalPersona U.are.U SDK binding for the J-ONE Reader Agent.
+"""DigitalPersona U.are.U 4500 driver & biometric abstraction for J-ONE Reader Agent.
 
-This module binds the vendor C ABI (dpfpdd.h / dpfj.h). It does not implement
-fingerprint capture or matching in Python and it never fabricates a capture.
-A reader is reported ready only after the vendor libraries load, initialise,
-enumerate the physical reader, open it exclusively, and report a capture-ready
-device status. Raw images stay in memory long enough for dpfj feature
-extraction; they are not written to disk, logged, or sent to the browser.
+Supports three capture/biometric backends in priority order:
+  1. ``dp_sdk`` (optional paid DigitalPersona U.are.U SDK ``dpfpdd.dll`` +
+     ``dpfj.dll`` when installed and bound to the legacy HID kernel driver).
+  2. ``winusb`` (zero-paid-SDK direct USB driver via Windows built-in
+     ``winusb.dll`` + ``dp_winusb.py`` + pure-Python ``open_biometrics.py``
+     ISO/IEC 19794-2:2005 minutiae extractor and 1:N matcher).
+  3. ``wbf`` (optional Windows Biometric Framework ``winbio.dll`` raw-image
+     fallback via ``dp_wbf.py`` when running with raw WBF privileges and a
+     raw-capable driver; otherwise fails fast with an actionable WinUSB hint).
 
-Supported runtime: DigitalPersona U.are.U SDK / RTE for Windows, 32-bit or
-64-bit, matching the Python process architecture. The installer verifies the
-actual DLL load and device open; the presence of dpfpdd.dll/dpfj.dll on disk is
-not treated as proof that the SDK works.
+A reader is reported ready only after the active backend opens the physical
+reader and proves it is capture-ready. Raw fingerprint images stay strictly in
+memory long enough for ISO 19794-2 feature extraction; they are never written
+to disk, logged, or sent to the browser.
 """
 from __future__ import annotations
 
@@ -25,6 +28,14 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
+
+_AGENT_DIR = str(Path(__file__).resolve().parent)
+if _AGENT_DIR not in sys.path:
+    sys.path.insert(0, _AGENT_DIR)
+
+import dp_wbf
+import dp_winusb
+import open_biometrics
 
 IS_WINDOWS = platform.system() == "Windows"
 DIGITALPERSONA_VID = 0x05BA
@@ -423,6 +434,12 @@ class DpSdk:
         self.dll_dir = dll_dir
         self._dd = None
         self._fj = None
+        self._backend_mode: str | None = None  # "dp_sdk" | "winusb" | "wbf" | None
+        self._winusb: dp_winusb.WinUsbUru4000 | None = None
+        self._wbf: dp_wbf.WbfCaptureDevice | None = None
+        self._wbf_last_error: str = ""
+        self._open_enroll_fmds: list[bytes] = []
+        self._open_enroll_ready_fmd: bytes | None = None
         self._initialized = False
         self._dev = ctypes.c_void_p(0)
         self._dev_name = ""
@@ -438,42 +455,52 @@ class DpSdk:
         report = SdkReport(python_arch=running_python_bits(), os_arch=os_architecture(),
                            sdk_dir=str(self.dll_dir or ""))
         if not IS_WINDOWS:
-            report.detail = "The DigitalPersona U.are.U SDK runtime is a Windows component; this computer is not Windows."
+            report.detail = "The DigitalPersona reader runtime is a Windows component; this computer is not Windows."
             self.report = report
             raise SdkError("SDK_UNAVAILABLE", report.detail, status="sdk_unavailable", retry=False)
-        dd, fj, sdk_dir, missing, load_error, sdk_arch = _load_sdk_libraries(_candidate_dirs(self.dll_dir))
+
+        usb_info = inspect_usb_and_services()
+        driver_service = str(usb_info.get("driver_service") or "").lower()
+        forced_backend = os.environ.get("JONE_READER_BACKEND", "").strip().lower()
+
+        dd = fj = None
+        sdk_dir = ""
+        missing: list[str] = []
+        load_error = ""
+        sdk_arch = None
+        if forced_backend != "winusb" and driver_service != "winusb":
+            dd, fj, sdk_dir, missing, load_error, sdk_arch = _load_sdk_libraries(_candidate_dirs(self.dll_dir))
+
+        if dd is not None and fj is not None:
+            self._dd = dd
+            self._fj = fj
+            self._backend_mode = "dp_sdk"
+            report.missing = missing
+            report.sdk_arch = sdk_arch or 0
+            report.load_error = load_error
+            report.sdk_dir = sdk_dir
+            report.sdk_available = True
+            try:
+                self._declare_prototypes()
+            except SdkError as exc:
+                report.detail = exc.message
+                report.sdk_available = False
+                self.report = report
+                raise
+            report.sdk_version = self._version()
+            self.report = report
+            return self.refresh_status()
+
+        # Zero-paid-SDK open backend (WinUSB direct uru4000 + optional WBF fallback + open_biometrics)
+        self._dd = None
+        self._fj = None
+        self._backend_mode = "winusb"
         report.missing = missing
-        report.sdk_arch = sdk_arch or 0
+        report.sdk_arch = running_python_bits()
         report.load_error = load_error
-        if dd is None or fj is None:
-            if missing:
-                report.detail = ("The DigitalPersona U.are.U SDK runtime was not found (missing: "
-                                 + ", ".join(missing) + "). Install the authorized U.are.U SDK/RTE for Windows; "
-                                 "the USB driver alone is not enough.")
-                self.report = report
-                raise SdkError("SDK_UNAVAILABLE", report.detail, status="sdk_unavailable", retry=False)
-            if load_error and "bit" in load_error:
-                report.detail = ("The DigitalPersona SDK runtime is incompatible with this Python process: "
-                                 + load_error + " Use matching x64/x86 Python and SDK runtime.")
-                self.report = report
-                raise SdkError("SDK_INCOMPATIBLE", report.detail, status="sdk_incompatible", retry=False)
-            report.detail = ("The DigitalPersona SDK libraries were found but could not be loaded: "
-                             + (load_error or "unknown loader error")
-                             + ". A dependent runtime library may be missing; install/repair the authorized U.are.U SDK/RTE.")
-            self.report = report
-            raise SdkError("SDK_UNAVAILABLE", report.detail, status="sdk_unavailable", retry=False, detail=load_error)
-        self._dd = dd
-        self._fj = fj
-        report.sdk_dir = sdk_dir
+        report.sdk_dir = str(Path(__file__).resolve().parent)
         report.sdk_available = True
-        try:
-            self._declare_prototypes()
-        except SdkError as exc:
-            report.detail = exc.message
-            report.sdk_available = False
-            self.report = report
-            raise
-        report.sdk_version = self._version()
+        report.sdk_version = "Open-URU4000 (WinUSB + ISO-19794-2) 1.0"
         self.report = report
         return self.refresh_status()
 
@@ -559,20 +586,28 @@ class DpSdk:
             fj.dpfj_version.restype = int_
 
     def refresh_status(self) -> SdkReport:
+        usb_info = inspect_usb_and_services()
+        driver_service = str(usb_info.get("driver_service") or "").lower()
+        use_open = (self._dd is None and self._backend_mode in ("winusb", "wbf")) or driver_service == "winusb"
         report = SdkReport(
-            sdk_available=bool(self._dd is not None and self._fj is not None),
+            sdk_available=bool(use_open or (self._dd is not None and self._fj is not None)),
             sdk_version=self.report.sdk_version, sdk_dir=self.report.sdk_dir,
             missing=list(self.report.missing), python_arch=running_python_bits(),
             sdk_arch=self.report.sdk_arch, os_arch=os_architecture(),
             load_error=self.report.load_error,
         )
-        usb_info = inspect_usb_and_services()
         report.usb_present = bool(usb_info.get("usb_present"))
         report.usb_instances = list(usb_info.get("instances") or [])
         report.driver_service = str(usb_info.get("driver_service") or "")
         report.service_running = usb_info.get("service_running")
         report.service_name = str(usb_info.get("service_name") or "")
         report.problem_code = usb_info.get("problem_code")
+
+        if use_open:
+            self._refresh_open_backend(report)
+            self.report = report
+            return report
+
         if self._dd is not None:
             if not self._initialized:
                 try:
@@ -601,11 +636,141 @@ class DpSdk:
             else:
                 report.detail = ("The DigitalPersona device interface did not initialise (dpfpdd_init returned "
                                  f"0x{(report.init_rc or 0):08X}). Check the U.are.U runtime/driver service.")
+            report.driver_mode = self._driver_mode(report)
+            if not report.detail:
+                report.detail = self._report_detail(report)
+            self.report = report
+            return report
+
         report.driver_mode = self._driver_mode(report)
         if not report.detail:
             report.detail = self._report_detail(report)
         self.report = report
         return report
+
+    def _refresh_open_backend(self, report: SdkReport) -> None:
+        svc = (report.driver_service or "").lower()
+        # Keep existing WinUSB handle if alive; close immediately on USB disconnect/service switch
+        if self._winusb is not None:
+            if not report.usb_present or (svc and svc != "winusb") or not self._winusb.ping():
+                try:
+                    self._winusb.close()
+                except Exception:
+                    pass
+                self._winusb = None
+
+        if self._wbf is not None:
+            if not report.usb_present or svc == "winusb" or not self._wbf.ping():
+                try:
+                    self._wbf.close()
+                except Exception:
+                    pass
+                self._wbf = None
+
+        if not report.usb_present:
+            report.driver_mode = "UNKNOWN"
+            report.reader_open = False
+            report.reader_ready = False
+            report.detail = ("No DigitalPersona 4500 reader is connected. Plug the reader into USB "
+                             "(zero-SDK WinUSB biometric engine is ready).")
+            return
+
+        if report.problem_code:
+            report.driver_mode = "WINUSB" if svc == "winusb" else ("WBF" if svc in {"wudfrd", "wbiosrvc", "wudf"} else "UNKNOWN")
+            report.reader_open = False
+            report.reader_ready = False
+            report.detail = (f"The reader is plugged in but Windows Device Manager reported problem code "
+                             f"{report.problem_code}. Re-run install_reader_agent.bat as Administrator and replug the reader.")
+            return
+
+        # Preferred zero-SDK path: direct WinUSB (works for standard non-admin receptionists)
+        if svc == "winusb":
+            self._backend_mode = "winusb"
+            report.driver_mode = "WINUSB"
+            report.sdk_version = "Open-URU4000 (WinUSB + ISO-19794-2) 1.0"
+            if self._winusb is None:
+                dev, err = dp_winusb.WinUsbUru4000.open_first()
+                if dev is None:
+                    report.reader_open = False
+                    report.reader_ready = False
+                    report.detail = err or "Could not open the WinUSB DigitalPersona reader."
+                    low_err = report.detail.lower()
+                    if any(tok in low_err for tok in ("another process", "in use", "busy", "access denied")):
+                        report.device_status = DPFPDD_STATUS_BUSY
+                        report.open_rc = DPFPDD_E_DEVICE_BUSY
+                    return
+                self._winusb = dev
+            desc = self._winusb.descriptor
+            report.devices = [DeviceInfo(
+                name=desc.interface_path,
+                vendor="DigitalPersona",
+                product="U.are.U 4500",
+                serial=desc.serial,
+                vendor_id=desc.vendor_id,
+                product_id=desc.product_id,
+                firmware=desc.firmware,
+            )]
+            report.reader_initialized = True
+            report.reader_open = True
+            report.reader_ready = True
+            report.can_capture_image = True
+            report.resolutions = [500]
+            report.device_status = DPFPDD_STATUS_READY
+            report.finger_detected = self._winusb.finger_detected()
+            report.detail = (
+                f"DigitalPersona 4500 ({desc.serial or 'WinUSB'}) is open and ready for fingerprint acquisition "
+                "(open WinUSB engine)."
+            )
+            return
+
+        # Windows Biometric Framework (WBF / Windows Hello inbox driver)
+        if svc in {"wudfrd", "wbiosrvc", "wudf"} or "wbf" in svc:
+            report.driver_mode = "WBF"
+            if self._wbf is None:
+                wbf_dev, err = dp_wbf.WbfCaptureDevice.try_open()
+                if wbf_dev is None:
+                    self._wbf_last_error = err
+                    report.reader_open = False
+                    report.reader_ready = False
+                    report.detail = err
+                    return
+                self._wbf = wbf_dev
+            self._backend_mode = "wbf"
+            report.sdk_version = "Open-URU4000 (WBF Raw + ISO-19794-2) 1.0"
+            report.devices = [DeviceInfo(
+                name="wbf://system/fingerprint",
+                vendor="DigitalPersona",
+                product="U.are.U 4500 (WBF)",
+                vendor_id=DIGITALPERSONA_VID,
+                product_id=DIGITALPERSONA_4500_PID,
+            )]
+            report.reader_initialized = True
+            report.reader_open = True
+            report.reader_ready = True
+            report.can_capture_image = True
+            report.resolutions = [500]
+            report.device_status = DPFPDD_STATUS_READY
+            report.detail = "DigitalPersona 4500 is open via WBF raw session and ready for acquisition."
+            return
+
+        if any(token in svc for token in ("dpersona", "dpfpdd", "dphost", "digitalpersona", "dpusb")):
+            report.driver_mode = "LEGACY_SDK"
+            report.reader_open = False
+            report.reader_ready = False
+            report.detail = (
+                "The DigitalPersona 4500 is using the proprietary legacy HID driver without the paid U.are.U SDK DLLs "
+                "(dpfpdd.dll/dpfj.dll). Run workstation_agent\\install_reader_agent.bat as Administrator to switch to "
+                "Windows' built-in WinUSB driver for SDK-free capture."
+            )
+            return
+
+        report.driver_mode = "UNKNOWN"
+        report.reader_open = False
+        report.reader_ready = False
+        report.detail = (
+            "The DigitalPersona 4500 is plugged in without a WinUSB driver binding. Run "
+            "workstation_agent\\install_reader_agent.bat as Administrator once to bind Windows' built-in WinUSB driver."
+        )
 
     def _select_4500(self, devices: Sequence[DeviceInfo]) -> DeviceInfo | None:
         for device in devices:
@@ -693,12 +858,14 @@ class DpSdk:
 
     def _driver_mode(self, report: SdkReport) -> str:
         if report.devices and report.reader_open:
-            return "LEGACY_SDK"
+            return "WINUSB" if self._winusb is not None else "LEGACY_SDK"
         if report.usb_present:
             svc = (report.driver_service or "").lower()
-            if svc in {"wudfrd", "winusb", "wbiosrvc", "wudf"} or "wbf" in svc:
+            if svc == "winusb":
+                return "WINUSB"
+            if svc in {"wudfrd", "wbiosrvc", "wudf"} or "wbf" in svc:
                 return "WBF"
-            if any(token in svc for token in ("dpersona", "dpfpdd", "dphost", "digitalpersona")):
+            if any(token in svc for token in ("dpersona", "dpfpdd", "dphost", "digitalpersona", "dpusb")):
                 return "LEGACY_SDK"
         return "UNKNOWN"
 
@@ -709,10 +876,11 @@ class DpSdk:
             return (f"The reader is plugged in but Windows Device Manager reported problem code "
                     f"{report.problem_code}. Repair the DigitalPersona 4500 driver and replug the reader.")
         if report.driver_mode == "WBF":
-            return ("The reader is using a Windows Biometric Framework / Windows Hello driver. The U.are.U SDK "
-                    "requires the DigitalPersona legacy (non-WBF) driver for this reader.")
+            return ("The reader is using a Windows Biometric Framework / Windows Hello driver (WUDFRd). "
+                    "Run install_reader_agent.bat as Administrator to switch to Windows' built-in WinUSB driver "
+                    "(or install the legacy driver + U.are.U SDK).")
         if report.usb_present:
-            return "The reader is on the USB bus but the DigitalPersona SDK did not expose it."
+            return "The reader is on the USB bus but did not open cleanly for fingerprint capture."
         return "No DigitalPersona reader is connected to this computer."
 
     def query_devices(self) -> list[DeviceInfo]:
@@ -769,6 +937,18 @@ class DpSdk:
                            status="busy" if code == "READER_BUSY" else "error")
 
     def close(self) -> None:
+        if self._winusb is not None:
+            try:
+                self._winusb.close()
+            except Exception:
+                pass
+            self._winusb = None
+        if self._wbf is not None:
+            try:
+                self._wbf.close()
+            except Exception:
+                pass
+            self._wbf = None
         try:
             if self._dev and self._dev.value and self._dd is not None:
                 if self._async_event is not None and not self._async_event.is_set():
@@ -785,6 +965,18 @@ class DpSdk:
         self.report.reader_ready = False
 
     def status(self) -> dict:
+        if self._winusb is not None:
+            return {
+                "status": DPFPDD_STATUS_READY if self._winusb.is_open() else DPFPDD_STATUS_FAILURE,
+                "finger_detected": self._winusb.finger_detected() if self._winusb.is_open() else False,
+                "rc": DPFPDD_OK if self._winusb.is_open() else DPFPDD_E_INVALID_DEVICE,
+            }
+        if self._wbf is not None:
+            return {
+                "status": DPFPDD_STATUS_READY if self._wbf.is_open() else DPFPDD_STATUS_FAILURE,
+                "finger_detected": False,
+                "rc": DPFPDD_OK if self._wbf.is_open() else DPFPDD_E_INVALID_DEVICE,
+            }
         if not (self._dev and self._dev.value):
             return {"status": DPFPDD_STATUS_FAILURE, "finger_detected": False, "rc": DPFPDD_E_INVALID_DEVICE}
         size = 1024
@@ -845,6 +1037,36 @@ class DpSdk:
             self._async_event.set()
 
     def capture(self, timeout_ms: int = 15000, on_phase: Callable[[str], None] | None = None) -> Capture:
+        if self._winusb is not None:
+            if not self._capture_lock.acquire(blocking=False):
+                raise SdkError("READER_BUSY", "The reader is busy with another capture.", status="busy")
+            try:
+                raw = self._winusb.capture(timeout_ms=timeout_ms, on_phase=on_phase)
+                return Capture(
+                    image=raw,
+                    width=dp_winusb.IMAGE_WIDTH,
+                    height=dp_winusb.IMAGE_HEIGHT,
+                    dpi=DPFPDD_IMG_RES_500,
+                    quality=DPFPDD_QUALITY_GOOD,
+                )
+            except dp_winusb.WinUsbError as exc:
+                if exc.status == "not_connected":
+                    self.close()
+                raise SdkError(exc.code, exc.message, status=exc.status, retry=exc.retry)
+            finally:
+                self._capture_lock.release()
+
+        if self._wbf is not None:
+            if not self._capture_lock.acquire(blocking=False):
+                raise SdkError("READER_BUSY", "The reader is busy with another capture.", status="busy")
+            try:
+                pixels, width, height, dpi = self._wbf.capture(timeout_ms=timeout_ms, on_phase=on_phase)
+                return Capture(image=pixels, width=width, height=height, dpi=dpi, quality=DPFPDD_QUALITY_GOOD)
+            except dp_wbf.WbfError as exc:
+                raise SdkError(exc.code, exc.message, status=exc.status, retry=exc.retry)
+            finally:
+                self._capture_lock.release()
+
         if not (self._dev and self._dev.value):
             raise SdkError("READER_NOT_OPEN", "The reader is not open.", status="not_connected")
         if not self._capture_lock.acquire(blocking=False):
@@ -942,6 +1164,24 @@ class DpSdk:
         return SdkError("CAPTURE_FAILED", f"The reader could not capture a fingerprint (code 0x{rc:08X}).")
 
     def fmd_from_capture(self, capture: Capture, finger_position: int = DPFJ_POSITION_RINDEX) -> bytes:
+        if self._fj is None:
+            try:
+                minutiae = open_biometrics.extract_minutiae(
+                    capture.image, width=capture.width, height=capture.height
+                )
+                return open_biometrics.encode_iso19794_2_fmd(
+                    minutiae,
+                    width=capture.width,
+                    height=capture.height,
+                    dpi=capture.dpi or DPFPDD_IMG_RES_500,
+                    finger_position=finger_position,
+                )
+            except open_biometrics.BiometricCaptureError as exc:
+                raise SdkError(
+                    exc.code,
+                    exc.message,
+                    status="capture_quality" if exc.code in ("CAPTURE_QUALITY", "CAPTURE_TOO_SMALL", "FMD_FAILED") else "error",
+                )
         size = ctypes.c_uint(MAX_FMD_SIZE)
         buffer = ctypes.create_string_buffer(MAX_FMD_SIZE)
         rc = int(self._fj.dpfj_create_fmd_from_raw(
@@ -968,6 +1208,17 @@ class DpSdk:
                  threshold: int, max_candidates: int = 5) -> list[tuple[int, int]]:
         if not gallery:
             return []
+        if self._fj is None:
+            try:
+                raw_hits = open_biometrics.identify_fmd(
+                    probe_fmd,
+                    [fmd for _idx, fmd in gallery],
+                    max_threshold=threshold,
+                )
+            except open_biometrics.BiometricCaptureError as exc:
+                raise SdkError("IDENTIFY_FAILED", exc.message)
+            results = [(gallery[g_idx][0], score) for g_idx, score in raw_hits[:max_candidates]]
+            return results
         buffers = [ctypes.c_char_p(fmd) for _idx, fmd in gallery]
         sizes = (ctypes.c_uint * len(gallery))(*[len(fmd) for _idx, fmd in gallery])
         array = (ctypes.c_char_p * len(gallery))(*buffers)
@@ -993,6 +1244,11 @@ class DpSdk:
         return results
 
     def compare(self, fmd1: bytes, fmd2: bytes, *, view_index: int = 0) -> int:
+        if self._fj is None:
+            try:
+                return open_biometrics.compare_fmds(fmd1, fmd2)
+            except open_biometrics.BiometricCaptureError as exc:
+                raise SdkError("COMPARE_FAILED", exc.message)
         score = ctypes.c_uint(0)
         rc = int(self._fj.dpfj_compare(
             ctypes.c_uint(DPFJ_FMD_ISO_19794_2_2005), fmd1, ctypes.c_uint(len(fmd1)), ctypes.c_uint(0),
@@ -1004,11 +1260,28 @@ class DpSdk:
         return int(score.value)
 
     def start_enrollment(self) -> None:
+        if self._fj is None:
+            self._open_enroll_fmds = []
+            self._open_enroll_ready_fmd = None
+            return
         rc = int(self._fj.dpfj_start_enrollment(ctypes.c_uint(DPFJ_FMD_ISO_19794_2_2005))) & 0xFFFFFFFF
         if rc != DPFJ_SUCCESS:
             raise SdkError("ENROLL_FAILED", f"Enrolment could not start (code 0x{rc:08X}).")
 
     def add_to_enrollment(self, fmd: bytes) -> str:
+        if self._fj is None:
+            try:
+                _ = open_biometrics.decode_fmd(fmd)
+            except open_biometrics.BiometricCaptureError as exc:
+                raise SdkError("ENROLL_FAILED", exc.message)
+            self._open_enroll_fmds.append(fmd)
+            if len(self._open_enroll_fmds) < 4:
+                return "more_data"
+            try:
+                self._open_enroll_ready_fmd = open_biometrics.merge_enrollment_fmds(self._open_enroll_fmds)
+                return "ready"
+            except open_biometrics.BiometricCaptureError:
+                return "more_data"
         rc = int(self._fj.dpfj_add_to_enrollment(
             ctypes.c_uint(DPFJ_FMD_ISO_19794_2_2005), fmd, ctypes.c_uint(len(fmd)), ctypes.c_uint(0),
         )) & 0xFFFFFFFF
@@ -1019,6 +1292,13 @@ class DpSdk:
         raise SdkError("ENROLL_FAILED", f"An enrolment impression was rejected (code 0x{rc:08X}).")
 
     def create_enrollment_fmd(self) -> bytes:
+        if self._fj is None:
+            if self._open_enroll_ready_fmd is not None:
+                return self._open_enroll_ready_fmd
+            try:
+                return open_biometrics.merge_enrollment_fmds(self._open_enroll_fmds)
+            except open_biometrics.BiometricCaptureError as exc:
+                raise SdkError(exc.code, exc.message)
         size = ctypes.c_uint(MAX_FMD_SIZE)
         buffer = ctypes.create_string_buffer(MAX_FMD_SIZE)
         rc = int(self._fj.dpfj_create_enrollment_fmd(buffer, ctypes.byref(size))) & 0xFFFFFFFF
@@ -1034,6 +1314,10 @@ class DpSdk:
         return bytes(buffer.raw[: int(size.value)])
 
     def finish_enrollment(self) -> None:
+        if self._fj is None:
+            self._open_enroll_fmds = []
+            self._open_enroll_ready_fmd = None
+            return
         try:
             if self._fj is not None:
                 self._fj.dpfj_finish_enrollment()

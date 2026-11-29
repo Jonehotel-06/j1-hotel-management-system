@@ -6,15 +6,16 @@ boundaries. No DigitalPersona 4500, Windows host, or vendor DLLs were available
 here. Mocked tests are not proof of a physical scan. The explicit hardware gate
 is `JONE_FINGERPRINT_FINAL_REPAIR/HARDWARE_VERIFICATION.md`.
 
-## Active architecture: J-ONE Reader Agent
+## Active architecture: J-ONE Reader Agent (Zero Paid SDK by Default)
 
 ```
  DigitalPersona U.are.U 4500 (USB 05BA:000A)
-        │ vendor U.are.U SDK (dpfpdd.dll / dpfj.dll)
+        │ Windows inbox WinUSB (dp_winusb + open_biometrics)
+        │   [or optional installed U.are.U SDK: dpfpdd.dll / dpfj.dll]
         ▼
  J-ONE Reader Agent on the reception PC (Windows, per-user)
    - exclusive device open, single-owner capture
-   - dpfj FMD extraction + dpfj_identify against the ACTIVE gallery
+   - ISO/IEC 19794-2 FMD extraction + 1:N identify against the ACTIVE gallery
    - HMAC-SHA256 signed HTTPS calls to the J-ONE API
         │
         ▼
@@ -40,11 +41,12 @@ inbound port on the workstation. The legacy `workstation_bridge` /
 The agent heartbeat distinguishes:
 
 | Field | Meaning |
-|-------|---------|
+|---|---|
 | `agent_running` / `online` | A fresh signed heartbeat was received from the agent process |
 | `usb_present` | Windows sees the 4500 on USB |
-| `sdk_available` | `dpfpdd.dll` and `dpfj.dll` loaded with matching architecture |
-| `reader_initialized` | `dpfpdd_init()` succeeded |
+| `sdk_available` | Built-in WinUSB/ISO biometric engine (or optional `dpfpdd.dll` + `dpfj.dll`) is loaded |
+| `driver_mode` | `WINUSB` (primary zero-SDK), `LEGACY_SDK` (optional vendor SDK), `WBF` (Windows Hello), or `UNKNOWN` |
+| `reader_initialized` | Device handshake / `dpfpdd_init()` succeeded |
 | `reader_open` | The 4500 was opened exclusively |
 | `reader_ready` | Device status is capture-ready and capabilities allow image capture |
 | `capture_state` | `idle`, `waiting_finger`, `finger_detected`, `capturing`, `processing`, `captured`, `matched`, `not_matched`, `capture_timeout`, `failed` |

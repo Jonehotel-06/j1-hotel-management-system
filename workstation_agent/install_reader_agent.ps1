@@ -1,16 +1,18 @@
 <#
     J-ONE Reader Agent -- one-time workstation installer (Windows 10/11).
 
-    This installer does NOT treat a running Python process or a detected USB
-    device as a working fingerprint reader. It verifies the authorized
-    DigitalPersona U.are.U SDK/RTE, the driver mode, Python/SDK architecture,
-    DLL loadability, SDK initialization, device enumeration, device open, and
-    capture-ready status before it reports success.
+    By default this uses the zero-paid-SDK WinUSB + ISO 19794-2 biometric stack
+    with Microsoft's signed inbox WinUSB driver (%SystemRoot%\INF\winusb.inf),
+    requiring NO proprietary HID/DigitalPersona SDK license.
 
-    Vendor SDK/RTE and driver packages are proprietary. They are not bundled
-    here. Provide an authorized package through -SdkPackage / -DriverPackage or
-    a reviewed prerequisites\vendor-manifest.json. The installer never downloads
-    DLLs from unofficial sites and never replaces a working driver blindly.
+    It does NOT treat a running Python process or a detected USB device as a
+    working fingerprint reader. It verifies driver mode, Python architecture,
+    driver binding, device open, and capture-ready status before reporting
+    success.
+
+    If an authorized vendor SDK/RTE and legacy driver package are explicitly
+    supplied (-SdkPackage / -DriverPackage or prerequisites\vendor-manifest.json),
+    those are still validated via Authenticode and SHA-256 before use.
 #>
 [CmdletBinding()]
 param(
@@ -23,6 +25,8 @@ param(
     [string]$VendorManifest = "",
     [switch]$AcceptVendorLicense,
     [switch]$RepairDriver,
+    [switch]$KeepWbfDriver,
+    [switch]$NoElevate,
     [switch]$NoAutoStart
 )
 
@@ -81,13 +85,28 @@ function Select-CompatiblePython {
     }
     return $null
 }
+function Enable-IsolatedAppPath([string]$dir) {
+    Get-ChildItem -Path $dir -Filter "*._pth" -File -ErrorAction SilentlyContinue | ForEach-Object {
+        $lines = Get-Content $_.FullName -ErrorAction SilentlyContinue
+        if ($lines -notcontains "..\app") {
+            Add-Content -Path $_.FullName -Value "..\app" -Encoding ASCII
+        }
+    }
+}
 function Install-IsolatedPython {
     $existing = Get-PythonProbe (Join-Path $runtimeDir "python.exe")
     if ($existing -and $existing.major -eq 3 -and $existing.minor -ge 10 -and $existing.minor -le 13) {
+        Enable-IsolatedAppPath $runtimeDir
         Write-Ok "Reusing isolated Python $($existing.version) ($($existing.bits)-bit)"
         return $existing
     }
     $zip = $PythonPackage
+    if (-not $zip) {
+        $bundledZip = Join-Path $source "prerequisites\python-3.12.10-embed-amd64.zip"
+        if (Test-Path $bundledZip -PathType Leaf) {
+            $zip = $bundledZip
+        }
+    }
     if (-not $zip) {
         if (-not $AllowPythonDownload) {
             throw "No compatible isolated Python was found. Provide -PythonPackage <official python-3.12.10-embed-amd64.zip> or rerun with -AllowPythonDownload. The system Python is not modified."
@@ -105,6 +124,7 @@ function Install-IsolatedPython {
     if (Test-Path $runtimeDir) { Remove-Item $runtimeDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
     Expand-Archive -Path $zip -DestinationPath $runtimeDir -Force
+    Enable-IsolatedAppPath $runtimeDir
     $probe = Get-PythonProbe (Join-Path $runtimeDir "python.exe")
     if (-not $probe) { throw "Isolated Python did not run after extraction." }
     Write-Ok "Isolated Python $($probe.version) ($($probe.bits)-bit) installed at $runtimeDir"
@@ -149,13 +169,50 @@ function Backup-ExistingInstall {
 function Copy-AgentFiles {
     Write-Step "Installing agent files to $appDir"
     New-Item -ItemType Directory -Force -Path $appDir | Out-Null
-    $files = @("jone_reader_agent.py", "agent_core.py", "agent_store.py", "dp_sdk.py")
+    $files = @(
+        "jone_reader_agent.py",
+        "agent_core.py",
+        "agent_store.py",
+        "dp_sdk.py",
+        "dp_winusb.py",
+        "dp_wbf.py",
+        "open_biometrics.py"
+    )
     foreach ($file in $files) {
         $from = Join-Path $source $file
         if (-not (Test-Path $from -PathType Leaf)) { throw "Missing agent file: $file (run the installer from the workstation_agent folder)" }
         Copy-Item $from (Join-Path $appDir $file) -Force
     }
     Write-Ok "$($files.Count) agent files copied"
+}
+function Invoke-InboxWinUsbBind([string]$pythonExe, [string]$winusbScript, [bool]$isAdmin) {
+    Write-Step "Binding Windows built-in signed WinUSB driver (inbox winusb.inf) to DigitalPersona 4500"
+    if ($isAdmin) {
+        & $pythonExe $winusbScript --bind-winusb
+        if ($LASTEXITCODE -ne 0) {
+            throw "WinUSB driver binding failed (exit code $LASTEXITCODE)."
+        }
+        Write-Ok "WinUSB driver bound and DeviceInterfaceGUIDs configured"
+        return $true
+    }
+    if ($NoElevate) {
+        Write-Warn "Administrator privileges are required to bind Windows' inbox WinUSB driver (-NoElevate was specified)."
+        return $false
+    }
+    Write-Warn "Requesting one-time Administrator approval (UAC) only to bind Windows' built-in WinUSB driver..."
+    $resultFile = Join-Path $root "winusb_bind_result.json"
+    if (Test-Path $resultFile) { Remove-Item $resultFile -Force -ErrorAction SilentlyContinue }
+    $proc = Start-Process -FilePath $pythonExe -ArgumentList ('"{0}" --bind-winusb --result-file "{1}"' -f $winusbScript, $resultFile) -Verb RunAs -Wait -PassThru
+    $res = $null
+    if (Test-Path $resultFile) {
+        try { $res = (Get-Content $resultFile -Raw | ConvertFrom-Json) } catch {}
+    }
+    if ($proc.ExitCode -ne 0) {
+        $reason = if ($res -and $res.error) { $res.error } else { "exit code $($proc.ExitCode)" }
+        throw "Elevated WinUSB driver binding failed ($reason)."
+    }
+    Write-Ok "WinUSB driver bound and DeviceInterfaceGUIDs configured"
+    return $true
 }
 function Read-VendorManifest {
     $path = $VendorManifest
@@ -360,14 +417,14 @@ if (-not $DriverPackage -and $driverEntry -and $driverEntry.file) {
     if (-not (Test-Path $DriverPackage)) { $DriverPackage = Join-Path $source ("prerequisites\" + $driverEntry.file) }
 }
 
-Write-Step "Checking SDK/runtime, driver mode, and reader readiness"
+Write-Step "Checking biometric engine, driver mode, and reader readiness"
 $diag = Get-AgentDiagnose $pythonExe $entry
 $sdkAvailable = $false
 if ($diag.sdk) { $sdkAvailable = [bool]$diag.sdk.sdk_available }
 $readerReady = [bool]$diag.reader_ready
-if ($diag.sdk_error) { Write-Warn "SDK diagnostic: $($diag.sdk_error.code) - $($diag.sdk_error.message)" }
+if ($diag.sdk_error) { Write-Warn "Diagnostics: $($diag.sdk_error.code) - $($diag.sdk_error.message)" }
 if ($diag.sdk) {
-    Write-Ok "SDK available=$($diag.sdk.sdk_available); version=$($diag.sdk.sdk_version); Python arch=$($diag.sdk.python_arch); SDK arch=$($diag.sdk.sdk_arch)"
+    Write-Ok "Engine=$($diag.sdk.sdk_version); available=$($diag.sdk.sdk_available); Python arch=$($diag.sdk.python_arch)"
     Write-Ok "USB present=$($diag.sdk.usb_present); driver mode=$($diag.sdk.driver_mode); reader open=$($diag.sdk.reader_open); reader ready=$($diag.sdk.reader_ready)"
 }
 if (-not $sdkAvailable -and $SdkPackage) {
@@ -376,22 +433,37 @@ if (-not $sdkAvailable -and $SdkPackage) {
     $sdkAvailable = if ($diag.sdk) { [bool]$diag.sdk.sdk_available } else { $false }
     $readerReady = [bool]$diag.reader_ready
 }
-if ($diag.sdk -and $diag.sdk.driver_mode -eq "WBF") {
+if (-not $readerReady -and $diag.sdk -and $diag.sdk.usb_present) {
     if ($RepairDriver -and $DriverPackage) {
         Install-VendorPackage "DigitalPersona 4500 legacy (non-WBF) driver" $DriverPackage $driverEntry | Out-Null
         Write-Warn "If the reader was not re-enumerated automatically, unplug and replug it, then rerun diagnostics."
         $diag = Get-AgentDiagnose $pythonExe $entry
         $readerReady = [bool]$diag.reader_ready
-    } else {
-        Write-Warn "The reader is using a WBF/Windows Hello driver. Provide -RepairDriver -DriverPackage <authorized legacy driver> to repair it safely."
+    } elseif (-not $KeepWbfDriver -and ($diag.sdk.driver_mode -in @("WBF", "UNKNOWN", "WINUSB") -or ($diag.sdk.driver_mode -eq "LEGACY_SDK" -and -not $diag.sdk.reader_open -and -not $SdkPackage))) {
+        $winusbScript = Join-Path $appDir "dp_winusb.py"
+        try {
+            if (Invoke-InboxWinUsbBind $pythonExe $winusbScript $isAdmin) {
+                Start-Sleep -Milliseconds 1500
+                $diag = Get-AgentDiagnose $pythonExe $entry
+                $sdkAvailable = if ($diag.sdk) { [bool]$diag.sdk.sdk_available } else { $sdkAvailable }
+                $readerReady = [bool]$diag.reader_ready
+                if ($diag.sdk) {
+                    Write-Ok "Post-bind check: driver mode=$($diag.sdk.driver_mode); reader open=$($diag.sdk.reader_open); reader ready=$($diag.sdk.reader_ready)"
+                }
+            }
+        } catch {
+            Write-Fail "WinUSB driver setup failed: $($_.Exception.Message)"
+        }
+    } elseif ($diag.sdk.driver_mode -eq "WBF") {
+        Write-Warn "The reader is using a WBF/Windows Hello driver. Run without -KeepWbfDriver (or provide -RepairDriver -DriverPackage <authorized legacy driver>)."
     }
 }
 if (-not $sdkAvailable) {
-    Write-Fail "SDK MISSING/UNAVAILABLE. Install the authorized DigitalPersona U.are.U SDK/RTE for Windows, then rerun this installer."
-    Write-Host "    Place the vendor package in workstation_agent\prerequisites and review prerequisites\vendor-manifest.json, or pass -SdkPackage."
+    Write-Fail "BIOMETRIC ENGINE UNAVAILABLE. Verify all agent files or supply an authorized DigitalPersona U.are.U SDK package (-SdkPackage)."
 }
 if (-not $readerReady) {
     Write-Fail "Reader is NOT capture-ready. Do not treat the agent process or USB detection as a working scanner."
+    if ($diag.sdk -and $diag.sdk.detail) { Write-Warn $diag.sdk.detail }
 }
 
 Register-AgentStartup $pythonw $entry

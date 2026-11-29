@@ -69,6 +69,7 @@ class ReaderAgent(TimeStampedModel):
 
     class DriverMode(models.TextChoices):
         LEGACY_SDK = "LEGACY_SDK", "DigitalPersona legacy driver + U.are.U SDK"
+        WINUSB = "WINUSB", "Windows WinUSB direct driver"
         WBF = "WBF", "Windows Biometric Framework (Windows Hello) driver"
         UNKNOWN = "UNKNOWN", "Unknown"
 

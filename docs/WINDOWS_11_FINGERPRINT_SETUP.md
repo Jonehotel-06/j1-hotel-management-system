@@ -1,20 +1,18 @@
-# Windows 10/11 fingerprint setup — DigitalPersona U.are.U 4500
+# Windows 10/11 fingerprint setup — DigitalPersona U.are.U 4500 (Zero Paid SDK)
 
 **Audience:** IT / front-desk supervisor setting up a reception workstation.
-**Applies to:** J-ONE reception terminals that clock staff in/out with a fingerprint.
-**Repair:** 2026-11-29 — native J-ONE Reader Agent. The old loopback fingerprint
-bridge (`127.0.0.1:8787`) is retired from the active attendance path.
+**Applies to:** J-ONE reception terminals on Windows 10/11 using the DigitalPersona U.are.U 4500 (`VID_05BA&PID_000A`).
+**Update:** Zero-paid-SDK WinUSB + ISO/IEC 19794-2 engine. No $500/yr HID U.are.U SDK license, no third-party Zadig/mirror downloads, and no `127.0.0.1:8787` loopback bridge are needed.
 
 ---
 
-## 1. Architecture (no bridge, no loopback)
+## 1. Architecture (zero paid SDK, no bridge, no loopback)
 
-The U.are.U 4500 is a USB device attached to the reception PC. A hosted web page
-cannot open it directly. The **J-ONE Reader Agent** is a small native Windows
-component on that PC. It owns the reader, uses the vendor U.are.U SDK, and talks
-**outbound HTTPS** to the J-ONE API. The browser only hands a one-time session
-token to Windows through the `jone-reader:` URL scheme and then polls the API for
-the verified result.
+The U.are.U 4500 is a USB device attached to the reception PC. A hosted web page cannot open it directly. The **J-ONE Reader Agent** is a native Windows component on that PC that uses:
+
+1. **Primary path (Zero Paid SDK — `WINUSB`)**: Pure-Python `winusb.dll` + SetupAPI (`dp_winusb.py`) talking directly to the DigitalPersona 4500 over USB using Microsoft's signed inbox `%SystemRoot%\INF\winusb.inf`, paired with J-ONE's built-in pure-Python ISO/IEC 19794-2:2005 minutiae extractor and matcher (`open_biometrics.py`).
+2. **Legacy paid SDK path (`LEGACY_SDK`, optional)**: If an authorized HID U.are.U SDK (`dpfpdd.dll` + `dpfj.dll`) and non-WBF HID driver are already installed, `dp_sdk.py` continues to support them automatically.
+3. **Optional WBF probe (`WBF`)**: When Windows Update installs `WUDFRd` (Windows Biometric Framework / Windows Hello), `dp_wbf.py` checks if raw capture is permitted (`winbio.dll`); standard Windows users get an immediate `DRIVER_MODE_MISMATCH` prompt guiding `install_reader_agent.bat` to bind Microsoft's inbox WinUSB driver once.
 
 ```
 reception PC                                         data centre
@@ -24,195 +22,118 @@ reception PC                                         data centre
 │        │ jone-reader: URI      │            │  sessions / heartbeat /      │
 │        ▼                       │            │  identify / enroll           │
 │ J-ONE Reader Agent (pythonw)   │ ─────────► │  HMAC-signed agent calls     │
-│        │ vendor SDK            │            └──────────────────────────────┘
+│  dp_winusb + open_biometrics   │            └──────────────────────────────┘
+│        │ winusb.sys (inbox)    │
 │        ▼                       │
 │ U.are.U 4500 (USB 05BA:000A)   │
 └────────────────────────────────┘
 ```
 
-There is **no inbound port**, no `127.0.0.1:8787`, no browser extension, no
-Local Network Access prompt, and no manual terminal command for reception staff.
-Raw fingerprint images and templates never reach the browser.
+There is **no inbound port**, no `127.0.0.1:8787`, no browser extension, no Local Network Access prompt, and no manual terminal command for reception staff. Raw fingerprint images and templates never reach the browser and are never written to disk.
 
 ---
 
-## 2. Hardware checklist
+## 2. Hardware & software prerequisites
 
 | Item | Requirement |
 |------|-------------|
-| Reader | HID Global / DigitalPersona **U.are.U 4500** (USB `VID_05BA&PID_000A`) |
-| Port | USB port directly on the PC (avoid hubs/KVM for first verification) |
-| PC | Windows 10/11, x64 or x86 matching the SDK runtime |
-| Browser | Chrome or Edge (latest) |
-| Network | The PC must reach the J-ONE API over HTTPS |
-
-`VID/PID` is the identity to trust. USB detection alone is **not** proof that the
-reader can capture. The agent must load the SDK, initialise, enumerate, open, and
-report a capture-ready device.
+| Reader | HID Global / DigitalPersona **U.are.U 4500** (`VID_05BA&PID_000A`, or 4000/4000B `0007`/`0008`) |
+| Port | USB port directly on the PC (avoid unpowered hubs/KVMs) |
+| PC | Windows 10 or Windows 11 (x64 or x86) |
+| Paid HID SDK | **Not required** (uses Windows' inbox `%SystemRoot%\INF\winusb.inf`) |
+| Python | Built-in isolated Python 3.12.10 (`%LOCALAPPDATA%\JONE\ReaderAgent\runtime`, auto-installed if missing) |
+| Browser & Network | Chrome or Edge reaching the J-ONE API over HTTPS |
 
 ---
 
-## 3. Prerequisites (one-time, IT)
+## 3. One-time install on the reception PC
 
-The vendor SDK/RTE and driver are proprietary. They are **not** bundled here and
-must come from an authorized HID/DigitalPersona channel. Do not download DLLs
-from unofficial mirror sites.
+1. Plug the DigitalPersona 4500 directly into a USB port on the Windows 10/11 PC.
+2. Open the `workstation_agent` folder and **double-click `install_reader_agent.bat`** (or run from PowerShell).
+3. If the reader is still on Windows Update's `WUDFRd` (Windows Hello / WBF) driver or DigitalPersona's free HID driver without `dpfpdd.dll`, Windows will display **one** Administrator UAC prompt solely to bind Microsoft's signed inbox `%SystemRoot%\INF\winusb.inf` and set `DeviceInterfaceGUIDs` (`HKLM`), keeping the agent itself installed in the reception user's `%LOCALAPPDATA%\JONE\ReaderAgent` profile.
 
-1. **Legacy (non-WBF) driver** for the 4500, e.g. HID driver 4.1.1.221
-   (`SFW-02580-DP4500 Fingerprint Reader Driver (Legacy)`). The WBF/Windows Hello
-   driver serves Windows Hello and cannot be used by the U.are.U SDK.
-2. **U.are.U SDK / RTE for Windows** providing `dpfpdd.dll` and `dpfj.dll` with
-   the C API. Match the DLL architecture to the agent Python (x64 with x64,
-   x86 with x86).
-3. **Python 3.10–3.13** with matching bitness. The installer can use an isolated
-   official Python 3.12.10 embeddable runtime under
-   `%LOCALAPPDATA%\JONE\ReaderAgent\runtime`. It does **not** change the system
-   Python and does not select Python 3.14.
+What the installer verifies before exiting `0`:
 
-Place authorized packages in `workstation_agent\prerequisites` and copy
-`vendor-manifest.example.json` to `vendor-manifest.json`, or pass
-`-SdkPackage` / `-DriverPackage` explicitly. The installer verifies SHA-256 (when
-supplied) and Authenticode signer before running a vendor installer.
-
----
-
-## 4. Install the reader agent (once)
-
-From the `workstation_agent` folder on the reception PC:
-
-```powershell
-# Verify an existing SDK/RTE + driver, install the agent, register startup,
-# and verify the reader is capture-ready.
-.\install_reader_agent.bat
-
-# Install/repair the authorized SDK/RTE if missing:
-.\install_reader_agent.bat -SdkPackage "C:\Install\UareU_SDK_RTE.msi" -AcceptVendorLicense
-
-# Repair a WBF/Windows Hello driver binding to the legacy driver (admin):
-.\install_reader_agent.bat -RepairDriver -DriverPackage "C:\Install\DP4500_Legacy_Driver.zip" -AcceptVendorLicense
-
-# Isolated Python runtime:
-.\install_reader_agent.bat -PythonPackage "C:\Install\python-3.12.10-embed-amd64.zip"
-# or download the official package from python.org:
-.\install_reader_agent.bat -AllowPythonDownload
-```
-
-The installer:
-
-* stops the previous J-ONE agent and disables the legacy
-  `J-ONE Fingerprint Bridge` scheduled task so it cannot compete for the reader;
-* backs up the previous agent files/settings;
-* selects a compatible Python (never 3.14, never mismatched bitness);
-* copies the four agent modules;
-* checks SDK loadability, architecture, init, enumeration, exclusive open, and
-  capture-ready status;
-* registers `jone-reader:`, a logon scheduled task with restart-on-failure, and
-  an `HKCU\...\Run` fallback;
-* starts the agent and verifies local liveness.
+* Stops any old agent or legacy `J-ONE Fingerprint Bridge` task.
+* Selects or installs isolated Python 3.10–3.13 (SHA-256 verified official `python-3.12.10-embed-amd64.zip`, never Python 3.14).
+* Copies all 7 agent modules (`jone_reader_agent.py`, `agent_core.py`, `agent_store.py`, `dp_sdk.py`, `dp_winusb.py`, `dp_wbf.py`, `open_biometrics.py`).
+* Binds `%SystemRoot%\INF\winusb.inf` via SetupAPI (`dp_winusb.py --bind-winusb`) if needed.
+* Runs `jone_reader_agent.py --diagnose --require-ready` to **prove** `driver_mode: "WINUSB"` (or `"LEGACY_SDK"`), `reader_open: true`, and `reader_ready: true`.
+* Registers `jone-reader:` URL handler + logon scheduled task + starts the hidden background agent.
 
 **Exit code 0** means the agent is alive **and** the reader is capture-ready.
-**Exit code 3** means installation is incomplete: the exact SDK/driver/reader
-problem is printed. The installer never claims success from a process start or a
-USB plug alone.
+**Exit code 3** means installation is incomplete (for example, USB unplugged or UAC declined) with the exact reason printed.
 
-Then, in the dashboard on that PC: **Workforce → Fingerprint reader → Set up
-fingerprint reader on this computer**. This provisions the workstation key once.
-An existing valid key is reused; re-keying is deliberate.
+4. Next, sign into the J-ONE dashboard on that PC (with an account that has `attendance.manage`) and open **Workforce -> Fingerprint reader -> Set up fingerprint reader on this computer** once to provision the PC's HMAC key.
+
+> **Note on optional paid U.are.U SDK**: If your workstation already uses an authorized paid HID U.are.U SDK + legacy driver, pass `-KeepWbfDriver` or `-SdkPackage "..." -AcceptVendorLicense`; the installer validates Authenticode signatures and SHA-256 before running vendor installers.
 
 ---
 
-## 5. Verify the reader (the part that proves the repair)
+## 4. Physical hardware verification checklist (Windows 11)
 
-Run the agent diagnostics with the selected Python:
+Run these steps with the agent's Python (`%LOCALAPPDATA%\JONE\ReaderAgent\runtime\python.exe`):
 
 ```powershell
+# 1. Confirm WinUSB binding + reader open (must return exit code 0)
 python jone_reader_agent.py --diagnose --require-ready
 ```
 
-Expected on a working station:
+Expected JSON excerpt:
 
 ```json
 {
   "reader_ready": true,
+  "backend_mode": "winusb",
   "sdk": {
     "sdk_available": true,
-    "reader_initialized": true,
+    "driver_mode": "WINUSB",
     "reader_open": true,
     "reader_ready": true,
     "usb_present": true,
-    "driver_mode": "LEGACY_SDK",
-    "python_arch": 64,
-    "sdk_arch": 64
+    "python_arch": 64
   }
 }
 ```
 
-Then a physical self-test (sends nothing anywhere):
-
 ```powershell
+# 2. Capture & ISO 19794-2 FMR extraction self-test (sends nothing anywhere)
 python jone_reader_agent.py --self-test-capture
 ```
 
-Place a finger flat on the sensor. Expect `"ok": true`, an image size such as
-`"320x480@500"` (actual dimensions depend on the reader), and a non-zero
-`fmd_bytes`. This is the first point where a real capture is proven.
+Place a finger flat on the sensor: the red optical LED lights up for the scan, returns `"ok": true`, `"image": "384x290@500"`, and `"fmd_bytes": 150..260`, then turns the optical LED back off cleanly.
 
-Finally, in the dashboard:
-
-1. Open **Workforce** or **Terminals** on that PC.
-2. The reader panel must show **Reader ready** and chips
-   `Agent: running · Reader: connected · SDK: available · Driver: LEGACY_SDK · Ready: yes`.
-3. Press **Clock in with fingerprint**, place the finger, and confirm the panel
-   shows the verified staff member and attendance reference from the API.
-4. Confirm **Clock out** closes the attendance record and expires workstation
-   codes according to the existing rules.
-
-If the panel shows **Start reader agent**, press it. The button verifies the
-actual reader, not just the process. If the SDK/driver is missing it ends in that
-exact state (for example `SDK_UNAVAILABLE`) instead of claiming readiness.
+3. **Dashboard UI acceptance**:
+   * Open **Workforce** or **Terminals** on the reception PC.
+   * Confirm the panel displays **Reader ready** and chips `Agent: running`, `Reader: connected`, `SDK: available`, `Driver: WINUSB`, `Ready: yes`.
+   * Enroll a staff member (4 touches of the same finger, lifting briefly between scans), approve the template from a second supervisor account, and verify **Clock in** / **Clock out** / **Issue 6-digit code** all succeed end-to-end.
+   * Negative tests: unplugging USB updates the panel to `Reader not connected` cleanly without stalling; touching a wrong finger during enrollment rejects mixed-finger scans.
 
 ---
 
-## 6. Troubleshooting matrix (agent states)
+## 5. Troubleshooting matrix
 
 | State | Meaning | Action |
 |-------|---------|--------|
-| `ready` | SDK loaded, initialised, reader opened exclusively, capture-ready | Nothing — capture should work |
-| `not_provisioned` | This PC has no J-ONE agent key | Press **Set up fingerprint reader on this computer** once |
-| `agent_missing` / offline | No fresh agent heartbeat | Press **Start reader agent**; if it stays offline, rerun the installer once |
-| `sdk_unavailable` | `dpfpdd.dll`/`dpfj.dll` missing or unloadable | Install/repair the authorized U.are.U SDK/RTE; the USB driver alone is not enough |
-| `sdk_incompatible` | DLL architecture/API does not match the agent | Install matching x64/x86 SDK/RTE and compatible isolated Python |
-| `service_unavailable` | `dpfpdd_init()` failed | Check the U.are.U runtime/driver service; replug; rerun diagnostics |
-| `not_connected` | No reader enumerated | Replug the 4500 directly into the PC; check Device Manager |
-| `driver_mode_mismatch` | Reader is on USB but bound to WBF/Windows Hello or not usable by the SDK | Repair with the authorized legacy driver (`-RepairDriver -DriverPackage ...`); do not use Zadig/WinUSB |
-| `busy` | Another capture/operation holds the reader | Wait for the current read; close other fingerprint programs |
-| `capture_timeout` | No usable finger read in time | Press the action again; place the fingertip flat and still |
-| `capture_quality` | Reader rejected the image quality | Clean the platen gently; place the finger flat; retry |
-| `error` | Unexpected device/SDK failure | Run `--diagnose`, check `logs\agent.log`, replug/restart the agent |
-
-Device Manager check:
-
-```powershell
-Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like "*VID_05BA&PID_000A*" } |
-  Select-Object Status, Class, FriendlyName, InstanceId | Format-List
-```
-
-`Status : OK` is necessary but not sufficient. The agent diagnostic must still
-show `reader_ready: true`.
+| `ready` | WinUSB (or legacy SDK) open & capture-ready | Nothing — capture works |
+| `not_provisioned` | PC has no J-ONE agent HMAC key yet | Press **Set up fingerprint reader on this computer** once |
+| `agent_missing` / offline | No fresh agent heartbeat | Press **Start reader agent**, or rerun `install_reader_agent.bat` |
+| `driver_mode_mismatch` | Reader is bound to `WBF` (`WUDFRd`), missing `DeviceInterfaceGUIDs`, or on HID driver without SDK | Right-click `install_reader_agent.bat` -> **Run as administrator** (or accept UAC prompt) to bind Windows inbox `winusb.inf` |
+| `not_connected` | No `VID_05BA` device detected on USB | Plug the 4500 firmly into a PC USB port; check Device Manager |
+| `busy` | Another process/app holds the WinUSB handle | Close competing fingerprint apps or wait for current capture |
+| `capture_timeout` | No finger placed within timeout | Place fingertip flat and still after clicking the action |
+| `capture_quality` | Smudge, dry/partial press, or too few ridges | Wipe glass gently, press flat over center of platen, retry |
 
 ---
 
-## 7. Operating notes
+## 6. Removing or reverting the WinUSB driver
 
-* The agent runs hidden via `pythonw.exe` under the signed-in workstation user.
-  It restarts automatically after a crash and at logon.
-* State lives in `%LOCALAPPDATA%\JONE\ReaderAgent\`. Config/gallery are
-  DPAPI-protected. Logs contain no images or templates.
-* Several reception PCs each run their own agent and hold their own key. Nothing
-  is shared between them, and the server cannot reach into them.
-* To remove the agent: `uninstall_reader_agent.ps1`. Add `-Purge` only when the
-  PC leaves service and you also revoke the agent in J-ONE. Vendor SDK/RTE and
-  drivers are left unchanged.
-* The legacy `workstation_bridge` and `js/biometrics.js` loopback path are not
-  used by the active attendance pages. Do not reintroduce a bridge, a loopback
-  port, or a browser-made fingerprint probe.
+* Standard uninstall (keeps enrollment/workstation key): `uninstall_reader_agent.ps1`
+* Full uninstall + revoke local key: `uninstall_reader_agent.ps1 -Purge`
+* Revert the 4500 back to Windows Update's default WBF/Windows Hello driver:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall_reader_agent.ps1 -RevertDriver
+# or directly (as Administrator):
+python dp_winusb.py --revert-winusb
+```

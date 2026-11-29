@@ -239,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--status", action="store_true", help="print the reader state as JSON")
     parser.add_argument("--diagnose", action="store_true", help="print SDK/driver/USB diagnostics as JSON")
     parser.add_argument("--require-ready", action="store_true", help="with --diagnose, exit nonzero unless the reader is capture-ready")
+    parser.add_argument("--bind-winusb", action="store_true", help="bind Windows inbox winusb.inf to the DigitalPersona 4500 (requires Admin)")
+    parser.add_argument("--revert-winusb", action="store_true", help="remove WinUSB binding and restore Windows default driver (requires Admin)")
     parser.add_argument("--self-test-capture", action="store_true", help="read one finger without sending anything")
     parser.add_argument("--state-dir", help="override the state directory (support/diagnostics)")
     parser.add_argument("--verbose", action="store_true")
@@ -248,17 +250,41 @@ def main(argv: list[str] | None = None) -> int:
     store = AgentStore(paths)
     logger = configure_logging(paths, verbose=args.verbose)
 
+    if args.bind_winusb:
+        import dp_winusb
+        try:
+            res = dp_winusb.bind_winusb_driver()
+            print(json.dumps({"ok": True, **res}, indent=2, default=str))
+            return 0
+        except dp_winusb.WinUsbError as exc:
+            print(json.dumps({"ok": False, "code": exc.code, "message": exc.message}, indent=2), file=sys.stderr)
+            return 2
+
+    if args.revert_winusb:
+        import dp_winusb
+        try:
+            res = dp_winusb.revert_winusb_driver()
+            print(json.dumps({"ok": True, **res}, indent=2, default=str))
+            return 0
+        except dp_winusb.WinUsbError as exc:
+            print(json.dumps({"ok": False, "code": exc.code, "message": exc.message}, indent=2), file=sys.stderr)
+            return 2
+
     if args.diagnose:
         from dp_sdk import DpSdk, usb_reader_present, running_python_bits, os_architecture
+        import dp_winusb
         usb_present, usb_instances = usb_reader_present()
+        winusb_devs, winusb_missing = dp_winusb.discover_winusb_devices()
         report = {"usb_present": usb_present, "usb_instances": usb_instances,
                   "python_arch": running_python_bits(), "os_arch": os_architecture(),
-                  "state_dir": str(paths.root), "agent_version": AGENT_VERSION}
+                  "state_dir": str(paths.root), "agent_version": AGENT_VERSION,
+                  "winusb_interfaces": len(winusb_devs), "winusb_missing_guids": winusb_missing}
         sdk = None
         try:
             sdk = DpSdk()
             sdk_report = sdk.load()
             report["sdk"] = sdk_report.as_dict()
+            report["backend_mode"] = sdk._backend_mode
             report["reader_ready"] = bool(sdk_report.reader_ready)
         except Exception as exc:
             report["sdk_error"] = {"code": getattr(exc, "code", "ERROR"),
