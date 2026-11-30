@@ -83,11 +83,24 @@ def complete_sale(*, actor, data):
         raise ValidationError({"payment_method": "Invalid payment method."})
     session = None
     if method == "CASH":
-        session = CashSession.objects.select_for_update().filter(
-            reference=data.get("cash_session_reference") or "", cashier=actor, status=CashSession.Status.OPEN,
-        ).first()
+        ref = str(data.get("cash_session_reference") or "").strip()
+        session = CashSession.objects.select_for_update().filter(reference=ref, cashier=actor).first() if ref else None
         if session is None:
             raise ValidationError({"cash_session_reference": "Use your own open cashier session."})
+        if session.status == CashSession.Status.PENDING_REVIEW:
+            raise ValidationError({
+                "cash_session_reference": (
+                    f"Cash session {session.reference} is awaiting manager variance review and is not open. "
+                    "Use your own open cashier session."
+                )
+            })
+        if session.status != CashSession.Status.OPEN:
+            raise ValidationError({
+                "cash_session_reference": (
+                    f"Cash session {session.reference} is {session.get_status_display().lower()} and is not open. "
+                    "Use your own open cashier session."
+                )
+            })
     transaction_reference = str(data.get("transaction_reference") or "").strip()[:120]
     if method in ("CARD", "BANK_TRANSFER", "PAYSTACK") and not transaction_reference:
         raise ValidationError({"transaction_reference": "A transaction reference is required for this payment method."})

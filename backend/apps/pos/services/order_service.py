@@ -1193,6 +1193,11 @@ def capture_direct_tender(
         if cash_session is None:
             raise ValidationError("Cash POS tender requires an open cashier session.")
         session = CashSession.objects.select_for_update().get(pk=cash_session.pk)
+        if session.status == CashSession.Status.PENDING_REVIEW:
+            raise ValidationError(
+                f"Cash session {session.reference} is awaiting manager variance review and is not open. "
+                "Cash tender requires an open cashier session."
+            )
         if session.status != CashSession.Status.OPEN:
             raise ValidationError("Cash tender requires an open cashier session.")
         if actor and session.cashier_id != actor.pk:

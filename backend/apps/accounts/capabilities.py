@@ -242,8 +242,9 @@ ROLE_CAPABILITY_CODES = {
         "attendance.clock",
     }),
     "ACCOUNTANT": frozenset({
-        "folio.view", "folio.charge.post", "payment.read", "payment.capture", "payment.refund.request", "expense.manage",
-        "payroll.view", "payroll.manage", "reports.financial.view", "attendance.clock", "leave.request",
+        "folio.view", "folio.charge.post", "payment.read", "payment.capture", "payment.refund.request",
+        "cash_session.open", "cash_session.close",
+        "expense.manage", "payroll.view", "payroll.manage", "reports.financial.view", "attendance.clock", "leave.request",
     }),
     "HR_MANAGER": frozenset({
         "staff.profile.manage", "staff.view", "staff.manage", "shift.manage", "attendance.clock", "attendance.manage",

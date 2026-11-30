@@ -61,6 +61,13 @@ def create_expense(
         if cash_session is None:
             raise ValidationError({"cash_session": "Cash expenses require an open cash session."})
         cash_session = CashSession.objects.select_for_update().get(pk=cash_session.pk)
+        if cash_session.status == CashSession.Status.PENDING_REVIEW:
+            raise ValidationError({
+                "cash_session": (
+                    f"Cash session {cash_session.reference} is awaiting manager variance review "
+                    "and is not open. Cash expenses require an open cash session."
+                )
+            })
         if cash_session.status != CashSession.Status.OPEN:
             raise ValidationError({"cash_session": "Cash expenses require an open cash session."})
         if cash_session.cashier_id != actor.pk:
@@ -214,6 +221,11 @@ def post_expense(*, expense: Expense, actor) -> tuple[Expense, bool]:
         if expense.cash_session_id is None:
             raise ValidationError("Cash expense is missing its cash session.")
         cash_session = CashSession.objects.select_for_update().get(pk=expense.cash_session_id)
+        if cash_session.status == CashSession.Status.PENDING_REVIEW:
+            raise ValidationError(
+                f"Cash session {cash_session.reference} is awaiting manager variance review "
+                "and is not open. Cash expense requires an open cash session."
+            )
         if cash_session.status != CashSession.Status.OPEN:
             raise ValidationError("Cash expense requires an open cash session.")
         if cash_session.cashier_id != actor.pk:
@@ -434,8 +446,20 @@ def settle_expense_payment(
         if expense.currency != "NGN" or cash_session is None:
             raise ValidationError({"cash_session_reference": "An NGN cash payment requires an open cash session."})
         session = CashSession.objects.select_for_update().get(pk=cash_session.pk)
-        if session.status != CashSession.Status.OPEN or session.cashier_id != actor.pk:
-            raise PermissionDenied("Cash payment requires the acting cashier's open session.")
+        if session.cashier_id != actor.pk:
+            raise PermissionDenied("Cash payment requires the acting cashier's own open session.")
+        if session.status == CashSession.Status.PENDING_REVIEW:
+            raise ValidationError({
+                "cash_session_reference": (
+                    f"Cash session {session.reference} is awaiting manager variance review and is not open."
+                )
+            })
+        if session.status != CashSession.Status.OPEN:
+            raise ValidationError({
+                "cash_session_reference": (
+                    f"Cash session {session.reference} is {session.get_status_display().lower()} and is not open."
+                )
+            })
         if Decimal(session.expected_cash) < amount:
             raise ValidationError("Cash payment exceeds the drawer's expected cash.")
     elif cash_session is not None:

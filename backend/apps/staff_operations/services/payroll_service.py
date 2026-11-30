@@ -1090,8 +1090,18 @@ def _locked_salary_cash_session(*, reference, actor, amount, cash_in=False):
     session = CashSession.objects.select_for_update().filter(reference=reference).first()
     if session is None:
         raise ValidationError({"cash_session_reference": "Cash session not found."})
+    if session.status == CashSession.Status.PENDING_REVIEW:
+        raise ValidationError({
+            "cash_session_reference": (
+                f"Cash session {session.reference} is awaiting manager variance review and is not open."
+            )
+        })
     if session.status != CashSession.Status.OPEN:
-        raise ValidationError({"cash_session_reference": "Cash salary entries require an open cash session."})
+        raise ValidationError({
+            "cash_session_reference": (
+                f"Cash session {session.reference} is {session.get_status_display().lower()}; cash salary entries require an open cash session."
+            )
+        })
     if session.cashier_id != actor.pk:
         raise PermissionDenied("Use your own open cash session for a salary payment or cash return.")
     if not cash_in and Decimal(session.expected_cash) < amount:
@@ -1523,8 +1533,20 @@ def pay_payroll_period(*, period, actor, method, external_reference="", cash_ses
         if cash_session is None:
             raise ValidationError({"cash_session_reference": "Cash payroll settlement requires an open cashier session."})
         session = CashSession.objects.select_for_update().filter(pk=cash_session.pk).first()
-        if session is None or session.status != CashSession.Status.OPEN or session.cashier_id != actor.pk:
+        if session is None or session.cashier_id != actor.pk:
             raise ValidationError("Use your own open cash session to settle payroll in cash.")
+        if session.status == CashSession.Status.PENDING_REVIEW:
+            raise ValidationError({
+                "cash_session_reference": (
+                    f"Cash session {session.reference} is awaiting manager variance review and is not open."
+                )
+            })
+        if session.status != CashSession.Status.OPEN:
+            raise ValidationError({
+                "cash_session_reference": (
+                    f"Cash session {session.reference} is {session.get_status_display().lower()} and is not open."
+                )
+            })
         if Decimal(session.expected_cash) < Decimal(period.total_net):
             raise ValidationError("Cash session expected balance is insufficient for this payroll settlement.")
         credit_account = accounting.CASH_ON_HAND

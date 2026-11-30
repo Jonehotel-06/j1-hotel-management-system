@@ -253,8 +253,18 @@ def settle_walk_in_laundry(*, order, actor, method, cash_session=None, external_
         if cash_session is None:
             raise ValidationError({"cash_session_reference": "Cash payments require an open cash-session reference."})
         session = CashSession.objects.select_for_update().get(pk=cash_session.pk)
+        if session.status == CashSession.Status.PENDING_REVIEW:
+            raise ValidationError({
+                "cash_session_reference": (
+                    f"Cash session {session.reference} closed with a variance awaiting manager review and is not open."
+                )
+            })
         if session.status != CashSession.Status.OPEN:
-            raise ValidationError({"cash_session_reference": "The cash session is not open."})
+            raise ValidationError({
+                "cash_session_reference": (
+                    f"Cash session {session.reference} is {session.get_status_display().lower()} and is not open."
+                )
+            })
         if actor and session.cashier_id != actor.pk:
             raise PermissionDenied("Cash must be taken into the acting cashier's own open drawer.")
     tender_account = {

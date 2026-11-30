@@ -11,7 +11,7 @@
 <title>Laundry | J-ONE Staff</title>
 <meta name="theme-color" content="#373435">
 <link rel="icon" href="../favicon/favicon-32.png" sizes="32x32">
-<link rel="stylesheet" href="../css/main.css?v=1.2.1">
+<link rel="stylesheet" href="../css/main.css?v=1.2.2">
 <link rel="manifest" href="/dashboard/manifest.webmanifest">
 <meta name="application-name" content="J-ONE Staff">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -94,7 +94,7 @@
     </main>
   </div>
 </div>
-<script src="../js/runtime-config.js?v=1.2.1"></script><script src="../js/config.js?v=1.2.1"></script><script src="../js/utils.js?v=1.2.1"></script><script src="../js/icons.js?v=1.2.1"></script><script src="../js/api.js?v=1.2.1"></script><script src="../js/theme.js?v=1.2.1"></script><script src="../js/ui.js?v=1.2.1"></script><script src="../js/auth.js?v=1.2.1"></script><script src="../js/hotel-data.js?v=1.2.1"></script><script src="../js/navigation.js?v=1.2.1"></script><script src="../js/dashboard.js?v=1.2.1"></script><script src="../js/table-fit.js?v=1.2.1"></script>
+<script src="../js/runtime-config.js?v=1.2.2"></script><script src="../js/config.js?v=1.2.2"></script><script src="../js/utils.js?v=1.2.2"></script><script src="../js/icons.js?v=1.2.2"></script><script src="../js/api.js?v=1.2.2"></script><script src="../js/theme.js?v=1.2.2"></script><script src="../js/ui.js?v=1.2.2"></script><script src="../js/auth.js?v=1.2.2"></script><script src="../js/hotel-data.js?v=1.2.2"></script><script src="../js/navigation.js?v=1.2.2"></script><script src="../js/dashboard.js?v=1.2.2"></script><script src="../js/table-fit.js?v=1.2.2"></script>
 <script>
 JONE.ui.initChrome();
 var __laundryAllowed=JONE.dashboard.boot(["admin","general_manager","receptionist","housekeeping","porter","security"]);
@@ -107,6 +107,7 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
   if(!panel||!banner||!cash)return;
   var opts={note:"Cash laundry payments need this drawer."};
   function paint(){cash.renderBanner(banner,opts);}
+  if(cash.onChange)cash.onChange(paint);
   function start(){
     if(!cash.canOpen()&&!cash.canClose()){panel.hidden=true;return;}
     panel.hidden=false;cash.refresh().then(paint);
@@ -329,7 +330,29 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
       {name:"cash_session_reference",label:"Cash session reference (cash only)",type:"text",maxLength:64,value:cashReference(),help:"Filled in from \u201CYour cash drawer\u201D above. Required for cash, ignored for bank or card."},
       {name:"external_reference",label:"Bank / card reference (optional)",type:"text",maxLength:120},
       {name:"notes",label:"Notes (optional)",type:"textarea",rows:2}
-    ],values:{method:"CASH"},onSubmit:async function(values){
+    ],values:{method:"CASH"},onRender:function(panel){
+      var methodEl=panel.querySelector('[name="method"]');
+      var cashWrap=panel.querySelector('[data-fm-field="cash_session_reference"]');
+      var cashInput=panel.querySelector('[name="cash_session_reference"]');
+      var extWrap=panel.querySelector('[data-fm-field="external_reference"]');
+      function sync(){
+        var isCash=!methodEl||methodEl.value==="CASH";
+        if(cashWrap) cashWrap.style.display=isCash?"":"none";
+        if(extWrap) extWrap.style.display=isCash?"none":"";
+        if(cashInput){
+          if(isCash){
+            var ref=cashReference();
+            cashInput.value=ref;
+            cashInput.readOnly=!!ref;
+          }else{
+            cashInput.value="";
+            cashInput.readOnly=false;
+          }
+        }
+      }
+      if(methodEl) methodEl.addEventListener("change",sync);
+      sync();
+    },onSubmit:async function(values){
       var method=values.method;
       var session=String(values.cash_session_reference||"").trim();
       if(method==="CASH"&&!session) throw new Error("Cash payments require your own open drawer. Open one in \u201CYour cash drawer\u201D above, then record the payment.");
@@ -392,6 +415,6 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
   window.addEventListener&&window.addEventListener("pagehide",stopLiveRefresh,{once:true});
 })();
 </script>
-<script src="../js/pwa.js?v=1.2.1"></script><script src="../js/version.js?v=1.2.1"></script><script src="../js/update-checker.js?v=1.2.1"></script>
+<script src="../js/pwa.js?v=1.2.2"></script><script src="../js/version.js?v=1.2.2"></script><script src="../js/update-checker.js?v=1.2.2"></script>
 </body>
 </html>

@@ -302,7 +302,10 @@ class CashSessionListView(APIView):
         queryset = CashSession.objects.select_related("cashier", "opened_by", "closed_by").order_by("-opened_at", "-pk")
         # Financial-report viewers can reconcile every drawer. Other cashier
         # roles only see their own sessions, avoiding cross-cashier exposure.
-        if not has_capability(request.user, "reports.financial.view"):
+        # Any caller can also pass ?mine=1 when resolving their own desk drawer
+        # so an Admin/GM/Accountant never sees another cashier's OPEN drawer.
+        mine = str(request.query_params.get("mine") or "").strip().lower() in {"1", "true", "yes"}
+        if mine or not has_capability(request.user, "reports.financial.view"):
             queryset = queryset.filter(cashier=request.user)
         if status_value := request.query_params.get("status"):
             queryset = queryset.filter(status=status_value)

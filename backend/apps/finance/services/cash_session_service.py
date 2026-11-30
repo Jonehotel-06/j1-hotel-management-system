@@ -108,11 +108,22 @@ def open_cash_session(*, cashier, actor=None, opening_float="0.00", location="",
     cashier = User.objects.select_for_update().get(pk=cashier.pk)
     if actor and cashier.pk != actor.pk:
         raise ValidationError("A cashier session can only be opened by its assigned cashier.")
-    existing = CashSession.objects.select_for_update().filter(
-        cashier=cashier, status__in=[CashSession.Status.OPEN, CashSession.Status.PENDING_REVIEW]
-    ).first()
-    if existing:
-        return existing
+    open_session = CashSession.objects.select_for_update().filter(
+        cashier=cashier, status=CashSession.Status.OPEN
+    ).order_by("-opened_at", "-pk").first()
+    if open_session is not None:
+        return open_session
+    pending = CashSession.objects.select_for_update().filter(
+        cashier=cashier, status=CashSession.Status.PENDING_REVIEW
+    ).order_by("-closed_at", "-pk").first()
+    if pending is not None:
+        raise ValidationError({
+            "cash_session_reference": (
+                f"Your previous drawer ({pending.reference}) closed with a cash variance "
+                "and is awaiting manager review in Accounting → Cash management. "
+                "Complete that variance review before opening a new drawer."
+            )
+        })
     opening_float = _amount(opening_float)
     session = CashSession.objects.create(
         reference=generate_finance_reference("CSH"),

@@ -28,14 +28,14 @@
   "js/carousel.js": "15c44c6a64472a01a758157a4c257e14b8b868270b55b87ae6a3e117b0ad4191",
   "js/config.js": "84a2e4c61e31123b543fd813b099bcb4e4580609aad75a8a9d598a3a91124f41",
   "js/contact.js": "2352ac80294006b9ff060b12ec8ed42e32e9375258cd5957fb99ca324d943641",
-  "js/dashboard.js": "3d84876ca4d905f5ab4ce84e1ddea250c3a5b6882b2069b42fc351b346157a6d",
+  "js/dashboard.js": "cf72d03ee152d1e306c2a9a9f27af9b471f812440464a48124364f9be751e3b8",
   "js/events.js": "c1365f86a831c3783a493fca8cbeb4193afa1896f134560d0c3b476b84eaf238",
   "js/hotel-data.js": "95f94431cf23b1932d5d92bf0210be38e6ec65f80f74d2fb6fd7043293da6667",
   "js/icons.js": "4db101a2680ac8fb5d49b1c9b7731e170c2206b1568a25e1edea14a62ea6a33b",
   "js/kitchen-food.js": "3367262052c9b2019f0c809fb9ab95858a2377cc383c1aafdf34052ae6056649",
   "js/menu-print.js": "b90f3547dce2b677a266d93d32d271cc5bf35b1b2a0dc37d872d08f75e991933",
   "js/minimart-admin.js": "69702a37d58a3d2422eb9e395ef8d79f67357a413d8f34674da10b51bde9b4d4",
-  "js/minimart.js": "5e407a237215ff9b999290743911b4d6fa618fe51e98d580df31579d3b0b88de",
+  "js/minimart.js": "ec70a1a3750146c819df3f264cf1ccf478b9f13875acda5eb33e4daf500c5a5a",
   "js/navigation.js": "ce4165570ded0f7676aba16b97e7ca284a277681ab50a5bf6d8d627b63a25807",
   "js/operations.js": "c82109b800eb9031c848f90a737bbe49bc81107d2bb61bc5070167d6240fafca",
   "js/portal-catalog.js": "9b4872730c0de72e64a34c8dc61ddd1a54e10d59fd6e368a7aadc134bcb4d5f1",
@@ -59,7 +59,7 @@
   "js/ui.js": "511bf18df17beacae3e030e77463b4ec4a9079eaeba03f808e63409b84657dc0",
   "js/update-checker.js": "a5ed2272d077fe7860c3555011d8e8318896eae7fd475ac7b3a811ff3e635475",
   "js/utils.js": "c1dd4acf03f86253f3fe0a6f1865d3139c0fd6a6620a8467379b39f6c7a592d6",
-  "js/version.js": "e8da84be5497595a45e79c19421c8183b6b929316881b7e5b8f12db60dbe9c07",
+  "js/version.js": "170ac3d88f78226b5395939171eba09359c1dd1642cd2c2500f3f11e334c3ad7",
   "rooms-gallery/admin.html": "8d1518d3fc570fe6dbe598d9b900027998106598c0a722ba951a436ce9f07998",
   "rooms-gallery/admin.js": "c179a59c4f6ac8b15edeff7ca9053cdc18a9c7273a4369de58540d975dac4381",
   "rooms-gallery/gallery.css": "bc552dd7a39e2307f14640858c440a75770a30d27369850097309968baa9ff88",
@@ -71,5 +71,5 @@
   "rooms-gallery/sw.js": "bb5f13413969d5c20422c9e7745e745d20e951ee8ad6c3a2fa5fe79d0c50c08d",
   "rooms-gallery/sync-db.js": "9f3fb2fe017f74ee7718915a26343c1d86ab058f97dc6bb9152b7208cecdd462"
  },
- "version": "1.2.1"
+ "version": "1.2.2"
 }

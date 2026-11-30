@@ -1230,6 +1230,7 @@ class CashSessionOpenView(APIView):
         return success_response({
             "reference": session.reference, "status": session.status, "opening_float": str(session.opening_float),
             "expected_cash": str(session.expected_cash), "business_date": session.business_date.isoformat(),
+            "cashier_email": session.cashier.email,
         }, message="Cash session opened.", status=status.HTTP_201_CREATED)
 
 

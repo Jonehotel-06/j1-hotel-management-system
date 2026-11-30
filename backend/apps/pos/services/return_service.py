@@ -360,6 +360,12 @@ def _settle_refund(*, record, order, actor, method: str, cash_session=None, prov
         if cash_session is None:
             raise ValidationError({"refund_method": "A cash refund requires the open cashier session that pays it out."})
         session = CashSession.objects.select_for_update().get(pk=cash_session.pk)
+        if session.status == CashSession.Status.PENDING_REVIEW:
+            raise ValidationError({
+                "refund_method": (
+                    f"Cash session {session.reference} is awaiting manager variance review and is not open."
+                )
+            })
         if session.status != CashSession.Status.OPEN:
             raise ValidationError({"refund_method": "The cashier session for this refund is not open."})
         if session.expected_cash < amount:

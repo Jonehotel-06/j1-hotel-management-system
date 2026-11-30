@@ -70,9 +70,17 @@
                   ROOM_CHARGE:'Charge to guest room & complete sale'};
     return labels[method] || labels.CASH;
   }
+  function pendingDrawer() {
+    const desk = window.JONE && window.JONE.dashboard && window.JONE.dashboard.deskCash;
+    return (desk && desk.pendingSession && desk.pendingSession()) || null;
+  }
   function sessionHint() {
     if(sessionState==='loading') return 'Checking your open cash session…';
-    if(!sessions.length) return 'You have no open cash session. Open a drawer on the POS page first — a cash sale must be recorded against your own drawer. Card, transfer and room charge do not need one.';
+    const pendingReview = pendingDrawer();
+    if(pendingReview && pendingReview.reference) {
+      return 'Your previous cash drawer ('+pendingReview.reference+') closed with a variance and is awaiting manager review in Accounting \u2192 Cash management. Card, transfer and room charge do not need one.';
+    }
+    if(!sessions.length) return 'You have no open cash session. Open one in \u201CYour cash drawer\u201D above (or on POS) before taking cash — card, transfer and room charge do not need one.';
     return 'Select your open cash session.';
   }
   function setQuantity(id,qty) {
@@ -112,9 +120,14 @@
     const chosen=sessions.find(s=>s.reference===session);
     if(!methodNeedsCashSession(currentMethod())){box.textContent='';box.hidden=true;return;}
     box.hidden=false;
+    const pendingReview=pendingDrawer();
     box.textContent = chosen
       ? 'Your open cash session is '+chosen.reference+(chosen.location?' ('+chosen.location+')':'')+'. This sale will be recorded against it.'
-      : (sessions.length?sessionHint():'No open cash session was found for your account, so a cash sale cannot be completed. Open a drawer on the POS page, or take payment by card, transfer or room charge.');
+      : (sessions.length
+          ? sessionHint()
+          : (pendingReview && pendingReview.reference
+              ? 'No open cash session is active because drawer '+pendingReview.reference+' is awaiting variance review in Accounting \u2192 Cash management. Complete that review first, or take payment by card, transfer or room charge.'
+              : 'No open cash session was found for your account, so a cash sale cannot be completed. Open a drawer in \u201CYour cash drawer\u201D above, or take payment by card, transfer or room charge.'));
   }
   async function refresh() {
     if (busy) return;
@@ -272,6 +285,8 @@
     $('[data-mart-history-filter]').addEventListener('submit',e=>{e.preventDefault();page=1;history();});
     $('[data-mart-prev]').addEventListener('click',()=>{if(page>1){page--;history();}});$('[data-mart-next]').addEventListener('click',()=>{page++;history();});
     refresh();history();
+    const desk=window.JONE&&window.JONE.dashboard&&window.JONE.dashboard.deskCash;
+    if(desk&&desk.onChange) desk.onChange(()=>{refresh();});
     refreshTimer=setInterval(()=>{if(!document.hidden)refresh();},30000);
     window.addEventListener('beforeunload',()=>{clearInterval(refreshTimer);clearTimeout(searchTimer);});
   }

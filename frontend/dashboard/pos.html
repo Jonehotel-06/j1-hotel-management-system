@@ -11,7 +11,7 @@
 <title>Restaurant, Bar &amp; Room Service POS | J-ONE Staff</title>
 <meta name="theme-color" content="#373435">
 <link rel="icon" href="../favicon/favicon-32.png" sizes="32x32">
-<link rel="stylesheet" href="../css/main.css?v=1.2.1">
+<link rel="stylesheet" href="../css/main.css?v=1.2.2">
 <link rel="manifest" href="/dashboard/manifest.webmanifest">
 <meta name="application-name" content="J-ONE Staff">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -241,21 +241,21 @@
     </main>
   </div>
 </div>
-<script src="../js/runtime-config.js?v=1.2.1"></script>
-<script src="../js/config.js?v=1.2.1"></script>
-<script src="../js/utils.js?v=1.2.1"></script>
-<script src="../js/icons.js?v=1.2.1"></script>
-<script src="../js/api.js?v=1.2.1"></script>
-<script src="../js/theme.js?v=1.2.1"></script>
-<script src="../js/ui.js?v=1.2.1"></script>
-<script src="../js/auth.js?v=1.2.1"></script>
-<script src="../js/hotel-data.js?v=1.2.1"></script>
-<script src="../js/navigation.js?v=1.2.1"></script>
-<script src="../js/dashboard.js?v=1.2.1"></script><script src="../js/table-fit.js?v=1.2.1"></script>
-<script src="../js/barcode-scanner.js?v=1.2.1"></script>
-<script src="../js/thermal-receipt.js?v=1.2.1"></script>
-<script src="../js/kitchen-food.js?v=1.2.1"></script>
-<script src="../js/pos-drafts.js?v=1.2.1"></script>
+<script src="../js/runtime-config.js?v=1.2.2"></script>
+<script src="../js/config.js?v=1.2.2"></script>
+<script src="../js/utils.js?v=1.2.2"></script>
+<script src="../js/icons.js?v=1.2.2"></script>
+<script src="../js/api.js?v=1.2.2"></script>
+<script src="../js/theme.js?v=1.2.2"></script>
+<script src="../js/ui.js?v=1.2.2"></script>
+<script src="../js/auth.js?v=1.2.2"></script>
+<script src="../js/hotel-data.js?v=1.2.2"></script>
+<script src="../js/navigation.js?v=1.2.2"></script>
+<script src="../js/dashboard.js?v=1.2.2"></script><script src="../js/table-fit.js?v=1.2.2"></script>
+<script src="../js/barcode-scanner.js?v=1.2.2"></script>
+<script src="../js/thermal-receipt.js?v=1.2.2"></script>
+<script src="../js/kitchen-food.js?v=1.2.2"></script>
+<script src="../js/pos-drafts.js?v=1.2.2"></script>
 <script>
 JONE.ui.initChrome();
 var __posAllowed=JONE.dashboard.boot(["admin","general_manager","waiter","chef","kitchen_assistant"]);
@@ -900,10 +900,19 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
   async function loadDrawer(){
     if(!drawer||!(canOpenCash()||canCloseCash()))return;drawer.textContent="Loading drawer status…";
     try{
-      var res=await window.API.list("financeCashSessions",{status:"OPEN",page_size:100});
+      var res=await window.API.list("financeCashSessions",{status:"OPEN",mine:1,page_size:100});
       var email=((window.Auth&&window.Auth.state.user&&window.Auth.state.user.email)||"").toLowerCase();
-      var rows=listItems(res);state.drawer=rows.find(function(session){return String(session.cashier_email||"").toLowerCase()===email;})||null;
-      drawer.innerHTML=state.drawer?'<strong>Open · '+JONE.esc(state.drawer.reference)+'</strong><br><span class="caption">Expected cash: '+JONE.esc(money(state.drawer.expected_cash,"NGN"))+'</span>':'No open drawer for this user.';
+      var rows=listItems(res);state.drawer=rows.find(function(session){return String(session.status||"").toUpperCase()==="OPEN"&&(!email||String(session.cashier_email||"").toLowerCase()===email);})||null;
+      if(state.drawer){
+        drawer.innerHTML='<strong>Open · '+JONE.esc(state.drawer.reference)+'</strong><br><span class="caption">Expected cash: '+JONE.esc(money(state.drawer.expected_cash,"NGN"))+'</span>';
+      }else{
+        var pendingRes=await window.API.list("financeCashSessions",{status:"PENDING_REVIEW",mine:1,page_size:10}).catch(function(){return null;});
+        var pendingRows=pendingRes?listItems(pendingRes):[];
+        var pending=pendingRows.find(function(session){return String(session.status||"").toUpperCase()==="PENDING_REVIEW"&&(!email||String(session.cashier_email||"").toLowerCase()===email);})||null;
+        drawer.innerHTML=pending
+          ?'<strong>Drawer awaiting variance review · '+JONE.esc(pending.reference)+'</strong><br><span class="caption">Complete manager review in Accounting → Cash management before opening a new drawer.</span>'
+          :'No open drawer for this user.';
+      }
       document.querySelector("[data-pos-close-drawer]").disabled=!state.drawer;
       var dropButton=document.querySelector("[data-pos-drop-cash]");if(dropButton)dropButton.disabled=!state.drawer;
     }catch(err){state.drawer=null;drawer.textContent=(err&&err.message)||"Drawer status could not be loaded.";document.querySelector("[data-pos-close-drawer]").disabled=true;var dropErr=document.querySelector("[data-pos-drop-cash]");if(dropErr)dropErr.disabled=true;}
@@ -1127,8 +1136,8 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
     if(result){loadOrders(true);loadDrawer();viewOrder(reference);}
   }
   async function openDrawer(){
-    var result=await JONE.dashboard.formModal({title:"Open cash drawer",submitText:"Open drawer",fields:[{name:"opening_float",label:"Opening float (NGN)",type:"number",step:"0.01",value:"0.00",required:true},{name:"location",label:"Location",type:"text"},{name:"terminal",label:"Terminal",type:"text"},{name:"notes",label:"Notes",type:"textarea",rows:2}],onSubmit:async function(values){await window.API.openPosCashSession(values);return{message:"Cash drawer opened."};}});
-    if(result)loadDrawer();
+    var result=await JONE.dashboard.formModal({title:"Open cash drawer",submitText:"Open drawer",fields:[{name:"opening_float",label:"Opening float (NGN)",type:"number",step:"0.01",value:"0.00",required:true},{name:"location",label:"Location",type:"text"},{name:"terminal",label:"Terminal",type:"text"},{name:"notes",label:"Notes",type:"textarea",rows:2}],onSubmit:async function(values){var res=await window.API.openPosCashSession(values);var d=(res&&res.data)||{};if(String(d.status||"").toUpperCase()!=="OPEN"){throw new Error(d.reference?"Previous drawer "+d.reference+" is "+d.status+" and awaits review in Accounting → Cash management.":"Drawer could not be opened.");}return{message:"Cash drawer opened."};}});
+    loadDrawer();
   }
   async function closeDrawer(){
     if(!state.drawer)return;var ref=state.drawer.reference;
@@ -1287,6 +1296,7 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
     }catch(err){DATA.error(returnsBody,"Returns couldn't be loaded",(err&&err.message)||"Please try again in a moment.",7);}
   }
   async function openReturnModal(reference){
+    await loadDrawer();
     var preview;
     try{var res=await window.API.previewPosOrderReturn(reference);preview=(res&&res.data)||{};}
     catch(err){JONE.ui.toast((err&&err.message)||"This order cannot take a return right now.","error");return;}
@@ -1333,6 +1343,7 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
     JONE.ui.modal.open({title:"Return "+record.reference,body:body,size:"modal-lg"});
   }
   async function recordRefund(reference){
+    await loadDrawer();
     var row=(state.returns||[]).find(function(item){return item.reference===reference;});
     if(!row)return;
     var fields=[{name:"refund_method",label:"Refund method",type:"select",required:true,value:row.refund_method&&row.refund_method!=="NONE"?row.refund_method:"CASH",options:[{value:"CASH",label:"Cash from the drawer"},{value:"CARD",label:"Card / POS terminal"},{value:"BANK_TRANSFER",label:"Bank transfer"}]}];
@@ -1662,8 +1673,8 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
   }else startWorkspace();
 })();
 </script>
-<script src="../js/pwa.js?v=1.2.1"></script>
-<script src="../js/version.js?v=1.2.1"></script>
-<script src="../js/update-checker.js?v=1.2.1"></script>
+<script src="../js/pwa.js?v=1.2.2"></script>
+<script src="../js/version.js?v=1.2.2"></script>
+<script src="../js/update-checker.js?v=1.2.2"></script>
 </body>
 </html>

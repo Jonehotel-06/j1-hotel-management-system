@@ -11,7 +11,7 @@
 <title>Mini Mart | J-ONE Staff</title>
 <meta name="theme-color" content="#373435">
 <link rel="icon" href="../favicon/favicon-32.png" sizes="32x32">
-<link rel="stylesheet" href="../css/main.css?v=1.2.1">
+<link rel="stylesheet" href="../css/main.css?v=1.2.2">
 <link rel="manifest" href="/dashboard/manifest.webmanifest">
 <meta name="application-name" content="J-ONE Staff">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -19,7 +19,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="J-ONE Staff">
 <link rel="apple-touch-icon" sizes="180x180" href="/favicon/apple-touch-icon-180.png">
-<link rel="stylesheet" href="../css/reception-services.css?v=1.2.1">
+<link rel="stylesheet" href="../css/reception-services.css?v=1.2.2">
 </head>
 <body class="reception-services">
 <div class="dash">
@@ -69,7 +69,11 @@
       </div>
     </header>
     <main class="dash-content">
-      <p class="caption">Stock-controlled retail · NGN · Cash sales require your open cashier session. <a href="payments.html">Manage cash sessions</a></p>
+      <p class="caption">Stock-controlled retail · NGN · Cash sales require your open cashier session.</p>
+      <section class="panel" data-desk-cash-panel hidden>
+        <div class="panel-head"><h2>Your cash drawer</h2><div class="panel-actions"><button class="btn btn-sm btn-outline" type="button" data-desk-cash-refresh>Refresh</button></div></div>
+        <div class="panel-body" data-desk-cash-banner></div>
+      </section>
       <div data-mart-message aria-live="polite"></div>
       <div data-mart-recovery hidden class="alert"><p>A previous checkout has an unconfirmed response. Recover it before starting another sale.</p><button type="button" class="btn btn-accent" data-mart-recover>Recover previous checkout</button></div>
       <div class="mart-layout">
@@ -184,21 +188,21 @@
   </div>
 </div>
 <div class="mobile-drawer" aria-hidden="true"><div class="mobile-drawer-backdrop"></div><div class="mobile-drawer-content" data-drawer-close></div></div>
-<script src="../js/runtime-config.js?v=1.2.1"></script>
-<script src="../js/config.js?v=1.2.1"></script>
-<script src="../js/utils.js?v=1.2.1"></script>
-<script src="../js/icons.js?v=1.2.1"></script>
-<script src="../js/api.js?v=1.2.1"></script>
-<script src="../js/theme.js?v=1.2.1"></script>
-<script src="../js/ui.js?v=1.2.1"></script>
-<script src="../js/auth.js?v=1.2.1"></script>
-<script src="../js/hotel-data.js?v=1.2.1"></script>
-<script src="../js/navigation.js?v=1.2.1"></script>
-<script src="../js/pwa.js?v=1.2.1"></script>
-<script src="../js/dashboard.js?v=1.2.1"></script>
-<script src="../js/reception-services.js?v=1.2.1"></script>
-<script src="../js/minimart.js?v=1.2.1"></script>
-<script src="../js/minimart-admin.js?v=1.2.1"></script>
+<script src="../js/runtime-config.js?v=1.2.2"></script>
+<script src="../js/config.js?v=1.2.2"></script>
+<script src="../js/utils.js?v=1.2.2"></script>
+<script src="../js/icons.js?v=1.2.2"></script>
+<script src="../js/api.js?v=1.2.2"></script>
+<script src="../js/theme.js?v=1.2.2"></script>
+<script src="../js/ui.js?v=1.2.2"></script>
+<script src="../js/auth.js?v=1.2.2"></script>
+<script src="../js/hotel-data.js?v=1.2.2"></script>
+<script src="../js/navigation.js?v=1.2.2"></script>
+<script src="../js/pwa.js?v=1.2.2"></script>
+<script src="../js/dashboard.js?v=1.2.2"></script>
+<script src="../js/reception-services.js?v=1.2.2"></script>
+<script src="../js/minimart.js?v=1.2.2"></script>
+<script src="../js/minimart-admin.js?v=1.2.2"></script>
 <script>
   /* Shell boot — the same guard every dashboard page runs. Without it this page
      had no auth check, no sidebar and no user chip: it was reachable at a bare
@@ -206,9 +210,28 @@
   JONE.ui.initChrome();
   JONE.dashboard.boot(["admin","general_manager","receptionist"]);
   document.querySelector("[data-logout]") && document.querySelector("[data-logout]").addEventListener("click", function(){ window.Auth.logout(); });
+  (function mountMiniMartDeskCash(){
+    var panel = document.querySelector("[data-desk-cash-panel]");
+    var banner = document.querySelector("[data-desk-cash-banner]");
+    var refreshBtn = document.querySelector("[data-desk-cash-refresh]");
+    var cash = window.JONE && window.JONE.dashboard && window.JONE.dashboard.deskCash;
+    if (!panel || !banner || !cash) return;
+    var opts = { note: "Cash Mini Mart sales are recorded into your own open drawer." };
+    function paint(){ cash.renderBanner(banner, opts); }
+    if (cash.onChange) cash.onChange(paint);
+    function start(){
+      if (!cash.canOpen() && !cash.canClose()) { panel.hidden = true; return; }
+      panel.hidden = false;
+      cash.refresh().then(paint);
+      if (refreshBtn) refreshBtn.addEventListener("click", function(){ cash.refresh().then(paint); });
+    }
+    if (window.Auth && typeof window.Auth.loadCapabilities === "function") {
+      window.Auth.loadCapabilities().then(start).catch(start);
+    } else start();
+  })();
 </script>
 
-<script src="../js/version.js?v=1.2.1"></script>
-<script src="../js/update-checker.js?v=1.2.1"></script>
+<script src="../js/version.js?v=1.2.2"></script>
+<script src="../js/update-checker.js?v=1.2.2"></script>
 </body>
 </html>

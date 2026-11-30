@@ -126,6 +126,11 @@ def record_cash_drop(*, cash_session, actor, amount, notes=""):
     session = CashSession.objects.select_for_update().get(pk=cash_session.pk)
     if session.cashier_id != actor.pk:
         raise ValidationError("Only the assigned cashier can record a cash drop for this session.")
+    if session.status == CashSession.Status.PENDING_REVIEW:
+        raise ValidationError(
+            f"Cash session {session.reference} is awaiting manager variance review and is not open. "
+            "Cash drops can only be recorded while the session is open."
+        )
     if session.status != CashSession.Status.OPEN:
         raise ValidationError("Cash drops can only be recorded while the session is open.")
     amount = _amount(amount, allow_zero=False)

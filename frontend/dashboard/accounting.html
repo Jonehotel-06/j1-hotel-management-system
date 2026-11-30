@@ -11,7 +11,7 @@
 <title>Accounting | J-ONE Staff</title>
 <meta name="theme-color" content="#373435">
 <link rel="icon" href="../favicon/favicon-32.png" sizes="32x32">
-<link rel="stylesheet" href="../css/main.css?v=1.2.1">
+<link rel="stylesheet" href="../css/main.css?v=1.2.2">
 <link rel="manifest" href="/dashboard/manifest.webmanifest">
 <meta name="application-name" content="J-ONE Staff">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -88,6 +88,14 @@
     </header>
     <main class="dash-content">
       <p class="caption" style="margin:0 0 1rem;"><a href="accounting-ledger.html">Open the new ledger reporting preview →</a> · Historical reconciliation is required before cutover.</p>
+
+<section class="panel" data-desk-cash-panel hidden>
+  <div class="panel-head">
+    <h2>Your cash drawer</h2>
+    <div class="panel-actions"><button class="btn btn-sm btn-outline" type="button" data-desk-cash-refresh>Refresh</button></div>
+  </div>
+  <div class="panel-body" data-desk-cash-banner></div>
+</section>
 
 <section class="panel" aria-label="Reporting period">
   <div class="filter-bar">
@@ -434,17 +442,17 @@
     </main>
   </div>
 </div>
-<script src="../js/runtime-config.js?v=1.2.1"></script>
-<script src="../js/config.js?v=1.2.1"></script>
-<script src="../js/utils.js?v=1.2.1"></script>
-<script src="../js/icons.js?v=1.2.1"></script>
-<script src="../js/api.js?v=1.2.1"></script>
-<script src="../js/theme.js?v=1.2.1"></script>
-<script src="../js/ui.js?v=1.2.1"></script>
-<script src="../js/auth.js?v=1.2.1"></script>
-<script src="../js/hotel-data.js?v=1.2.1"></script>
-<script src="../js/navigation.js?v=1.2.1"></script>
-<script src="../js/dashboard.js?v=1.2.1"></script><script src="../js/table-fit.js?v=1.2.1"></script>
+<script src="../js/runtime-config.js?v=1.2.2"></script>
+<script src="../js/config.js?v=1.2.2"></script>
+<script src="../js/utils.js?v=1.2.2"></script>
+<script src="../js/icons.js?v=1.2.2"></script>
+<script src="../js/api.js?v=1.2.2"></script>
+<script src="../js/theme.js?v=1.2.2"></script>
+<script src="../js/ui.js?v=1.2.2"></script>
+<script src="../js/auth.js?v=1.2.2"></script>
+<script src="../js/hotel-data.js?v=1.2.2"></script>
+<script src="../js/navigation.js?v=1.2.2"></script>
+<script src="../js/dashboard.js?v=1.2.2"></script><script src="../js/table-fit.js?v=1.2.2"></script>
 <script>
   JONE.ui.initChrome();
   // boot() redirects receptionists to 403.html. If a navigation is ever
@@ -978,6 +986,9 @@
       });
       JONE.ui.toast(decision.approved?"Drawer review recorded — the variance is accepted.":"Drawer review recorded — the variance was not accepted.", "success");
       JONE.dashboard.panel.close();
+      if(window.JONE&&JONE.dashboard&&JONE.dashboard.deskCash&&JONE.dashboard.deskCash.refresh){
+        JONE.dashboard.deskCash.refresh();
+      }
       load();
     }catch(err){
       JONE.ui.toast((err&&err.message)||"The drawer review could not be recorded.","error");
@@ -1804,16 +1815,41 @@
     if (result) { JONE.ui.toast(approved ? "Payment approved." : "Payment rejected.", "success"); load(); }
   }
   async function executeSupplierPayment(reference){
+    var desk = window.JONE && window.JONE.dashboard && window.JONE.dashboard.deskCash;
+    if (desk && desk.refresh) await desk.refresh();
+    var req = ((latestProcurement && latestProcurement.payments) || []).find(function (row) {
+      return row.reference === reference;
+    }) || null;
+    var reqMethod = req ? String(req.method || "").toUpperCase() : "";
+    var isCash = reqMethod === "CASH";
+    var cashRef = (isCash && desk && desk.requireReference && desk.requireReference()) || "";
     var result = await JONE.dashboard.formModal({
       title: "Execute supplier payment · " + reference, submitText: "Execute payment", wide: true, multipart: true,
       fields: [
-        { name: "cash_session_reference", label: "Cash session reference (cash payments only)", type: "text", maxLength: 64 },
+        { name: "cash_session_reference", label: "Cash session reference (cash payments only)", type: "text", maxLength: 64, value: cashRef },
         { name: "receipt_url", label: "Payment receipt link (optional)", type: "text", placeholder: "https://…" },
         { name: "receipt", label: "Payment receipt file (optional)", type: "file" }
       ],
+      onRender: function (panel) {
+        var cashWrap = panel.querySelector('[data-fm-field="cash_session_reference"]');
+        var cashInput = panel.querySelector('[name="cash_session_reference"]');
+        if (req && !isCash) {
+          if (cashWrap) cashWrap.style.display = "none";
+          if (cashInput) { cashInput.value = ""; cashInput.readOnly = false; }
+        } else if (isCash && cashInput) {
+          var liveRef = (desk && desk.requireReference && desk.requireReference()) || cashRef;
+          cashInput.value = liveRef;
+          cashInput.readOnly = !!liveRef;
+          cashInput.placeholder = liveRef ? "" : "Open your cash drawer at the top of Accounting first";
+        }
+      },
       onSubmit: async function (values){
+        var drawerRef = String(values.cash_session_reference || "").trim();
+        if (isCash && !drawerRef) {
+          throw new Error("Cash supplier payments require your own open drawer. Open one in \u201CYour cash drawer\u201D at the top of Accounting.");
+        }
         var fd = new FormData();
-        fd.append("cash_session_reference", values.cash_session_reference || "");
+        fd.append("cash_session_reference", (req && !isCash) ? "" : drawerRef);
         fd.append("receipt_url", values.receipt_url || "");
         if (values.receipt) fd.append("receipt", values.receipt);
         await window.API.post(
@@ -1822,7 +1858,7 @@
         return { message: "Payment executed. The payable is released." };
       }
     });
-    if (result) { JONE.ui.toast("Payment executed.", "success"); load(); }
+    if (result) { JONE.ui.toast("Payment executed.", "success"); if (desk && desk.refresh) desk.refresh(); load(); }
   }
   async function cancelSupplierPayment(reference){
     var result = await JONE.dashboard.formModal({
@@ -1972,9 +2008,33 @@
       { name: "description", label: "Description", type: "textarea", rows: 2 },
       { name: "notes", label: "Notes", type: "textarea", rows: 2 }
     ];
+    var desk = window.JONE && window.JONE.dashboard && window.JONE.dashboard.deskCash;
+    if (desk && desk.refresh) await desk.refresh();
     var result = await JONE.dashboard.formModal({
       title: "Create expense", submitText: "Save expense draft", wide: true, fields: fields, multipart: true,
       values: { category: "Inventory purchase", payment_method: "BANK_TRANSFER" },
+      onRender: function (panel) {
+        var methodEl = panel.querySelector('[name="payment_method"]');
+        var cashWrap = panel.querySelector('[data-fm-field="cash_session_reference"]');
+        var cashInput = panel.querySelector('[name="cash_session_reference"]');
+        function syncCash() {
+          var isCash = !!(methodEl && methodEl.value === "CASH");
+          if (cashWrap) cashWrap.style.display = isCash ? "" : "none";
+          if (cashInput) {
+            if (isCash) {
+              var liveRef = (desk && desk.requireReference && desk.requireReference()) || "";
+              cashInput.value = liveRef;
+              cashInput.readOnly = !!liveRef;
+              cashInput.placeholder = liveRef ? "" : "Open your cash drawer at the top of Accounting first";
+            } else {
+              cashInput.value = "";
+              cashInput.readOnly = false;
+            }
+          }
+        }
+        if (methodEl) methodEl.addEventListener("change", syncCash);
+        syncCash();
+      },
       onSubmit: async function (values, formData) {
         var supplier = supplierById[String(values.supplier_id || "")];
         var item = itemById[String(values.item_id || "")];
@@ -1995,8 +2055,9 @@
         if (values.incurred_on) payload.incurred_on = values.incurred_on;
         if (values.receipt_url) payload.receipt_url = String(values.receipt_url).trim();
         if (values.payment_method === "CASH") {
-          if (!values.cash_session_reference) throw new Error("Cash expenses require a cash-session reference.");
-          payload.cash_session_reference = values.cash_session_reference;
+          var drawerRef = String(values.cash_session_reference || "").trim();
+          if (!drawerRef) throw new Error("Cash expenses require your own open cash drawer. Open one in \u201CYour cash drawer\u201D at the top of Accounting.");
+          payload.cash_session_reference = drawerRef;
         }
         // The receipt is optional. When one is attached the whole draft is sent
         // as multipart so the file and its fields arrive in a single request;
@@ -2134,6 +2195,8 @@
      later real payment: the ledger settles Dr payables / Cr tender, the
      expense is stamped paid, and payables visibility agrees everywhere. */
   async function settleExpense(reference) {
+    var desk = window.JONE && window.JONE.dashboard && window.JONE.dashboard.deskCash;
+    if (desk && desk.refresh) await desk.refresh();
     var result = await JONE.dashboard.formModal({
       title: "Record supplier payment · " + reference, submitText: "Pay remaining balance", wide: true, multipart: true,
       fields: [
@@ -2147,14 +2210,39 @@
         { name: "receipt_url", label: "Receipt link (optional)", type: "text", placeholder: "https://…" },
         { name: "receipt", label: "Receipt file (optional)", type: "file", help: "Attach the supplier receipt or payment confirmation if you have it. Optional." }
       ],
+      onRender: function (panel) {
+        var methodEl = panel.querySelector('[name="method"]');
+        var cashWrap = panel.querySelector('[data-fm-field="cash_session_reference"]');
+        var cashInput = panel.querySelector('[name="cash_session_reference"]');
+        var refWrap = panel.querySelector('[data-fm-field="payment_reference"]');
+        function syncCash() {
+          var isCash = !!(methodEl && methodEl.value === "CASH");
+          if (cashWrap) cashWrap.style.display = isCash ? "" : "none";
+          if (refWrap) refWrap.style.display = isCash ? "none" : "";
+          if (cashInput) {
+            if (isCash) {
+              var liveRef = (desk && desk.requireReference && desk.requireReference()) || "";
+              cashInput.value = liveRef;
+              cashInput.readOnly = !!liveRef;
+              cashInput.placeholder = liveRef ? "" : "Open your cash drawer at the top of Accounting first";
+            } else {
+              cashInput.value = "";
+              cashInput.readOnly = false;
+            }
+          }
+        }
+        if (methodEl) methodEl.addEventListener("change", syncCash);
+        syncCash();
+      },
       onSubmit: async function (values, formData) {
         var method = values.method;
         if ((method === "BANK_TRANSFER" || method === "CARD") && !String(values.payment_reference || "").trim()) throw new Error("Enter the bank/card payment reference.");
-        if (method === "CASH" && !String(values.cash_session_reference || "").trim()) throw new Error("Cash payments require your open cash-session reference.");
+        var drawerRef = String(values.cash_session_reference || "").trim();
+        if (method === "CASH" && !drawerRef) throw new Error("Cash payments require your own open cash drawer. Open one in \u201CYour cash drawer\u201D at the top of Accounting.");
         var fd = new FormData();
         fd.append("method", method);
-        fd.append("payment_reference", values.payment_reference || "");
-        fd.append("cash_session_reference", values.cash_session_reference || "");
+        fd.append("payment_reference", method === "CASH" ? "" : (values.payment_reference || ""));
+        fd.append("cash_session_reference", method === "CASH" ? drawerRef : "");
         fd.append("receipt_url", values.receipt_url || "");
         if (values.paid_on) fd.append("paid_on", values.paid_on);
         if (values.receipt) fd.append("receipt", values.receipt);
@@ -2162,7 +2250,7 @@
         return { message: "Supplier payment recorded." };
       }
     });
-    if (result) { JONE.ui.toast("Payment recorded. Review the payable balance and payment history.", "success"); load(); }
+    if (result) { JONE.ui.toast("Payment recorded. Review the payable balance and payment history.", "success"); if (desk && desk.refresh) desk.refresh(); load(); }
   }
 
   /* ---------------- Supplier transfer receipt ----------------
@@ -2978,9 +3066,28 @@
   }
   if(prBtn) prBtn.addEventListener("click",printReport);
 })();
+(function mountAccountingDeskCash(){
+  var panel=document.querySelector("[data-desk-cash-panel]");
+  var banner=document.querySelector("[data-desk-cash-banner]");
+  var refreshBtn=document.querySelector("[data-desk-cash-refresh]");
+  var cash=window.JONE&&window.JONE.dashboard&&window.JONE.dashboard.deskCash;
+  if(!panel||!banner||!cash) return;
+  var opts={note:"Cash expenses and supplier payments on this page use your own open drawer."};
+  function paint(){ cash.renderBanner(banner,opts); }
+  if(cash.onChange) cash.onChange(paint);
+  function start(){
+    if(!cash.canOpen()&&!cash.canClose()){ panel.hidden=true; return; }
+    panel.hidden=false;
+    cash.refresh().then(paint);
+    if(refreshBtn) refreshBtn.addEventListener("click",function(){ cash.refresh().then(paint); });
+  }
+  if(window.Auth&&typeof window.Auth.loadCapabilities==="function"){
+    window.Auth.loadCapabilities().then(start).catch(start);
+  } else start();
+})();
 </script>
-<script src="../js/pwa.js?v=1.2.1"></script>
-<script src="../js/version.js?v=1.2.1"></script>
-<script src="../js/update-checker.js?v=1.2.1"></script>
+<script src="../js/pwa.js?v=1.2.2"></script>
+<script src="../js/version.js?v=1.2.2"></script>
+<script src="../js/update-checker.js?v=1.2.2"></script>
 </body>
 </html>

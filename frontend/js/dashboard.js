@@ -1862,13 +1862,22 @@
      ====================================================================== */
   const deskCash = (function () {
     let current = null;              // the cashier's own OPEN session, or null
+    let pending = null;              // any unreviewed PENDING_REVIEW session blocking open
     let known = false;               // has a read completed at least once?
     let loading = null;              // in-flight read, shared by concurrent callers
+    const listeners = new Set();     // page sync hooks notified whenever drawer state changes
 
     function ownEmail() {
       const auth = window.Auth;
       const user = (auth && auth.state && auth.state.user) || {};
-      return String(user.email || "").toLowerCase();
+      let email = String(user.email || "").trim().toLowerCase();
+      if (!email && window.APP_CONFIG && window.APP_CONFIG.STORAGE && window.APP_CONFIG.STORAGE.AUTH) {
+        try {
+          const saved = JONE.storage.get(window.APP_CONFIG.STORAGE.AUTH, null);
+          if (saved && saved.email) email = String(saved.email).trim().toLowerCase();
+        } catch (_) {}
+      }
+      return email;
     }
 
     function normalise(row) {
@@ -1878,6 +1887,8 @@
         status: String(row.status || ""),
         expected_cash: row.expected_cash,
         opening_float: row.opening_float,
+        counted_cash: row.counted_cash,
+        variance: row.variance,
         business_date: row.business_date || "",
         cashier_email: row.cashier_email || "",
       };
@@ -1885,26 +1896,53 @@
 
     function rowMatchesEmail(row) {
       const email = ownEmail();
-      if (!email) return true;    // no identity yet: accept the scoped answer
-      return String(row.cashier_email || "").toLowerCase() === email;
+      if (!email) return true;    // server already filtered via mine=1 when identity is missing
+      return String(row.cashier_email || "").trim().toLowerCase() === email;
     }
 
-    /* Read the cashier's own open drawer. Safe to call repeatedly. */
+    function notify() {
+      listeners.forEach((fn) => {
+        try { fn(current, pending); } catch (_) {}
+      });
+    }
+
+    function onChange(fn) {
+      if (typeof fn !== "function") return () => {};
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    }
+
+    /* Read the cashier's own open drawer (and any PENDING_REVIEW drawer blocking
+       opening). Safe to call repeatedly. */
     function refresh() {
       if (loading) return loading;
-      loading = window.API.list("financeCashSessions", { status: "OPEN", page_size: 100 })
-        .then((response) => {
+      loading = window.API.list("financeCashSessions", { status: "OPEN", mine: 1, page_size: 100 })
+        .then(async (response) => {
           const rows = (response && response.data) || [];
-          const mine = rows.filter(rowMatchesEmail);
+          const mine = rows.filter((row) => String(row.status || "").toUpperCase() === "OPEN" && rowMatchesEmail(row));
           current = normalise(mine[0] || null);
+          if (current) {
+            pending = null;
+          } else {
+            const pendingRes = await window.API.list("financeCashSessions", { status: "PENDING_REVIEW", mine: 1, page_size: 10 })
+              .catch(() => null);
+            const pendingRows = (pendingRes && pendingRes.data) || [];
+            const myPending = pendingRows.filter((row) => String(row.status || "").toUpperCase() === "PENDING_REVIEW" && rowMatchesEmail(row));
+            pending = normalise(myPending[0] || null);
+          }
           known = true;
+          prefill(document);
+          notify();
           return current;
         })
         .catch(() => {
           // A failed read must never look like "no drawer": it clears the
           // cached reference so nothing is collected against a stale one.
           current = null;
+          pending = null;
           known = false;
+          prefill(document);
+          notify();
           return null;
         })
         .finally(() => { loading = null; });
@@ -1912,6 +1950,7 @@
     }
 
     function session() { return current; }
+    function pendingSession() { return pending; }
     function hasLoaded() { return known; }
 
     function canOpen() {
@@ -1935,8 +1974,30 @@
       const amount = String(float == null || float === "" ? "" : float).trim();
       const payload = amount ? { opening_float: amount } : {};
       const response = await window.API.openPosCashSession(payload);
-      current = normalise((response && response.data) || null);
+      const opened = normalise((response && response.data) || null);
+      const status = String((opened && opened.status) || "").toUpperCase();
+      if (!opened || !opened.reference || status !== "OPEN") {
+        current = null;
+        known = true;
+        if (opened && status === "PENDING_REVIEW") {
+          pending = opened;
+          prefill(document);
+          notify();
+          throw new Error(
+            "Your previous drawer (" + opened.reference + ") closed with a variance " +
+            "and is awaiting manager review in Accounting → Cash management. " +
+            "Complete that review before opening a new drawer."
+          );
+        }
+        prefill(document);
+        notify();
+        throw new Error("The cash drawer could not be opened in an active OPEN state.");
+      }
+      current = opened;
+      pending = null;
       known = true;
+      prefill(document);
+      notify();
       return current;
     }
 
@@ -1946,8 +2007,12 @@
       if (countedCash != null && countedCash !== "") payload.counted_cash = String(countedCash);
       if (notes) payload.notes = String(notes);
       const response = await window.API.closePosCashSession(current.reference, payload);
+      const closed = normalise((response && response.data) || null);
       current = null;
+      pending = (closed && String(closed.status || "").toUpperCase() === "PENDING_REVIEW") ? closed : null;
       known = true;
+      prefill(document);
+      notify();
       return (response && response.data) || null;
     }
 
@@ -1970,6 +2035,24 @@
           '</div>';
         const closeBtn = host.querySelector("[data-desk-cash-close]");
         if (closeBtn) closeBtn.addEventListener("click", () => promptClose(host, opts));
+        return;
+      }
+      if (pending && pending.reference) {
+        const accountingLink = canOpenPage("accounting.html")
+          ? '<a class="btn btn-sm btn-outline" href="accounting.html#cash-management">Open Cash management</a>'
+          : "";
+        host.innerHTML =
+          '<div class="pos-summary" style="gap:.6rem;flex-wrap:wrap;">' +
+            '<span class="badge" data-desk-cash-state="pending-review">Drawer awaiting review</span>' +
+            '<strong data-desk-cash-pending-reference>' + JONE.esc(pending.reference) + '</strong>' +
+            (pending.variance != null
+              ? '<span class="caption">Variance ' + JONE.esc(money(pending.variance, "NGN") || String(pending.variance)) + '</span>'
+              : "") +
+          '</div>' +
+          '<p class="caption" style="margin:.35rem 0 0;">' +
+            'Your previous drawer (' + JONE.esc(pending.reference) + ') closed with a cash variance and is awaiting manager review in Accounting → Cash management. Complete that review before opening a new drawer.' +
+          '</p>' +
+          (accountingLink ? '<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem;">' + accountingLink + '</div>' : "");
         return;
       }
       // No open drawer.
@@ -2006,7 +2089,14 @@
           return { message: "Drawer opened." };
         },
       });
-      if (result) { renderBanner(host, opts); JONE.ui.toast("Cash drawer opened.", "success"); }
+      if (result) {
+        prefill(document);
+        renderBanner(host, opts);
+        notify();
+        JONE.ui.toast("Cash drawer opened.", "success");
+      } else {
+        refresh().then(() => { renderBanner(host, opts); });
+      }
     }
 
     async function promptClose(host, opts) {
@@ -2020,6 +2110,13 @@
         onSubmit: async (values) => {
           const closed = await closeDrawer(values.counted_cash, values.notes);
           const variance = Number((closed && closed.variance) || 0);
+          const status = String((closed && closed.status) || "").toUpperCase();
+          if (status === "PENDING_REVIEW") {
+            return {
+              message: "Drawer closed with a variance of " + (money(closed.variance, "NGN") || closed.variance) +
+                " and requires manager review in Accounting → Cash management before opening a new drawer.",
+            };
+          }
           return {
             message: variance === 0
               ? "Drawer balanced and closed."
@@ -2027,11 +2124,17 @@
           };
         },
       });
-      if (result) { renderBanner(host, opts); refresh().then(() => renderBanner(host, opts)); }
+      if (result) {
+        prefill(document);
+        renderBanner(host, opts);
+        notify();
+        refresh().then(() => renderBanner(host, opts));
+      }
     }
 
     /* Fill every [data-desk-cash-prefill] field on the page with the drawer
-       reference, so a cash form never asks the operator to type it. */
+       reference, so a cash form never asks the operator to type it. Clears any
+       previously auto-filled value when the drawer closes. */
     function prefill(root) {
       const scope = root || document;
       const reference = requireReference();
@@ -2039,15 +2142,20 @@
         if (reference) {
           input.value = reference;
           input.readOnly = true;
+          input.setAttribute("data-desk-cash-filled", "1");
         } else {
+          if (input.readOnly || input.getAttribute("data-desk-cash-filled") === "1") {
+            input.value = "";
+          }
           input.readOnly = false;
+          input.removeAttribute("data-desk-cash-filled");
         }
       });
       return reference;
     }
 
     return {
-      refresh, session, hasLoaded, canOpen, canClose,
+      refresh, session, pendingSession, hasLoaded, canOpen, canClose, onChange,
       requireReference, openDrawer, closeDrawer, renderBanner, prefill,
     };
   })();
