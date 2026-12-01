@@ -577,7 +577,7 @@ from .reader_agent_models import (  # noqa: E402,F401
 
 # Flexible patterns + monthly scheduling (additive; existing shifts untouched).
 from .scheduling_models import (  # noqa: E402,F401
-    MonthlySchedule, MonthlyScheduleEntry, PublicHoliday, ShiftPattern,
+    MonthlySchedule, MonthlyScheduleEntry, MonthlyScheduleStaff, PublicHoliday, ShiftPattern,
 )
 
 # Centralised attendance settings + correction audit trail.

@@ -64,6 +64,7 @@ urlpatterns = [
     path("public-holidays/", views_scheduling.PublicHolidayListCreateView.as_view(), name="public-holidays"),
     path("monthly-schedules/", views_scheduling.MonthlyScheduleListCreateView.as_view(), name="monthly-schedules"),
     path("monthly-schedules/<str:reference>/", views_scheduling.MonthlyScheduleDetailView.as_view(), name="monthly-schedule-detail"),
+    path("monthly-schedules/<str:reference>/staff/", views_scheduling.MonthlyScheduleStaffView.as_view(), name="monthly-schedule-staff"),
     path("monthly-schedules/<str:reference>/generate/", views_scheduling.MonthlyScheduleGenerateView.as_view(), name="monthly-schedule-generate"),
     path("monthly-schedules/<str:reference>/publish/", views_scheduling.MonthlySchedulePublishView.as_view(), name="monthly-schedule-publish"),
     path("monthly-schedules/<str:reference>/calendar/", views_scheduling.MonthlyScheduleCalendarView.as_view(), name="monthly-schedule-calendar"),

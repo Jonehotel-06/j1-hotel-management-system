@@ -28,6 +28,7 @@ bookings_urlpatterns = [
     path("<str:lookup>/folio-clearance/", views_admin.AdminBookingFolioClearanceView.as_view(), name="booking-folio-clearance"),
     path("<str:lookup>/portal-invitation/", AdminBookingPortalInvitationView.as_view(), name="booking-portal-invitation"),
     path("<str:lookup>/no-show/", views_admin.AdminBookingNoShowView.as_view(), name="booking-no-show"),
+    path("<str:lookup>/rooms/<int:assignment_id>/replacement-options/", views_admin.AdminBookingReplacementRoomsView.as_view(), name="booking-replacement-rooms"),
     path("<str:lookup>/assign-room/", views_admin.AdminBookingAssignRoomView.as_view(), name="booking-assign-room"),
     path("<str:lookup>/reschedule/", views_admin.AdminBookingRescheduleView.as_view(), name="booking-reschedule"),
     path("<str:lookup>/send-receipt/", views_admin.AdminBookingSendReceiptView.as_view(), name="booking-send-receipt"),

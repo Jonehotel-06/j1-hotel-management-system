@@ -100,6 +100,7 @@ class MonthlySchedule(TimeStampedModel):
                                      related_name="monthly_schedules_published")
     published_at = models.DateTimeField(null=True, blank=True)
     notes = models.TextField(blank=True, default="")
+    explicit_staff = models.BooleanField(default=False, help_text="Use the selected roster rather than legacy department-wide generation.")
 
     class Meta:
         ordering = ["-year", "-month", "-created_at"]
@@ -110,6 +111,17 @@ class MonthlySchedule(TimeStampedModel):
 
     def __str__(self):
         return f"{self.reference} · {self.year}-{self.month:02d} · {self.department or 'All departments'} · {self.status}"
+
+
+class MonthlyScheduleStaff(TimeStampedModel):
+    """The selected employees and optional month-specific overrides."""
+    schedule = models.ForeignKey(MonthlySchedule, on_delete=models.CASCADE, related_name="staff_roster")
+    staff = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="monthly_roster_memberships")
+    pattern = models.ForeignKey(ShiftPattern, null=True, blank=True, on_delete=models.PROTECT)
+    template = models.ForeignKey("ShiftTemplate", null=True, blank=True, on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["schedule", "staff"], name="unique_monthly_roster_staff")]
 
 
 class MonthlyScheduleEntry(TimeStampedModel):

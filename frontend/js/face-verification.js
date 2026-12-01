@@ -89,9 +89,13 @@
       s.setAttribute("data-jone-faceapi", "1");
       s.onload = function () {
         if (window.faceapi) resolve(window.faceapi);
-        else reject(new Error("Facial recognition library did not initialize."));
+        else {
+          s.remove();
+          reject(new Error("Facial recognition library did not initialize."));
+        }
       };
       s.onerror = function () {
+        s.remove(); // A later attempt must create a fresh script element.
         reject(new Error("Could not load the facial recognition engine from " + src + "."));
       };
       document.head.appendChild(s);
@@ -108,11 +112,32 @@
 
     _loadPromise = (async function () {
       var faceapi = await loadScriptOnce(scriptUrl);
-      await Promise.all([
-        faceapi.nets.tinyFaceDetector.loadFromUri(modelUrl),
-        faceapi.nets.faceLandmark68Net.loadFromUri(modelUrl),
-        faceapi.nets.faceRecognitionNet.loadFromUri(modelUrl),
-      ]);
+      // The vendored bundle exports its own TensorFlow instance as faceapi.tf.
+      // Do not initialize a separate window.tf: the models use this instance.
+      var tf = faceapi.tf;
+      if (!tf || typeof tf.setBackend !== "function" || typeof tf.ready !== "function") {
+        throw new Error("The bundled facial recognition engine has no compatible TensorFlow backend.");
+      }
+      var initialized = false;
+      // WASM needs separately deployed binaries; WebGL and CPU are bundled.
+      for (var backend of ["webgl", "cpu"]) {
+        try {
+          if (await tf.setBackend(backend)) {
+            await tf.ready();
+            initialized = true;
+            break;
+          }
+        } catch (backendError) { /* Try the next bundled backend. */ }
+      }
+      if (!initialized) throw new Error("Facial recognition could not initialize on this device. Please retry or use another supported device.");
+      // Wait for every in-flight load to settle before allowing a retry. A
+      // rejected Promise.all can otherwise start a second overlapping load.
+      var nets = [faceapi.nets.tinyFaceDetector, faceapi.nets.faceLandmark68Net, faceapi.nets.faceRecognitionNet];
+      var results = await Promise.allSettled(nets.map(function (net) {
+        return net.isLoaded ? Promise.resolve() : Promise.resolve().then(function () { return net.loadFromUri(modelUrl); });
+      }));
+      var failed = results.find(function (result) { return result.status === "rejected"; });
+      if (failed) throw failed.reason;
       _modelsReady = true;
       return faceapi;
     })().catch(function (err) {

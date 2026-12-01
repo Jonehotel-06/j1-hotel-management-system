@@ -215,6 +215,7 @@
       <div class="wf-toolsfield"><label class="field-label" for="wf-ms-department">Department</label><select class="select" id="wf-ms-department"><option value="">Whole hotel</option></select></div>
       <div class="wf-toolsfield wf-toolsfield-actions">
         <button class="btn btn-sm" type="button" data-wf-ms-open>Open / create</button>
+        <button class="btn btn-sm btn-accent" type="button" data-wf-ms-staff>ADD STAFF TO MONTHLY SCHEDULE</button>
         <button class="btn btn-sm btn-outline" type="button" data-wf-ms-generate>Generate</button>
         <button class="btn btn-sm btn-accent" type="button" data-wf-ms-publish>Publish</button>
         <button class="btn btn-sm btn-outline" type="button" data-wf-ms-export="xlsx">Excel</button>
@@ -419,12 +420,12 @@ function msUrl(reference,suffix){
   return base+"/"+encodeURIComponent(reference)+"/"+(suffix?suffix+"/":"");
 }
 function scheduleParams(){var meta=monthMeta(document.getElementById("wf-ms-month").value);var department=document.getElementById("wf-ms-department").value;return{year:meta.year,month:meta.month,department:department};}
-async function findSchedule(params){var response=await window.API.list("monthlySchedules",Object.assign({page_size:5},params));return OPS.listItems(response)[0]||null;}
+async function findSchedule(params){var query=Object.assign({page_size:5},params);if(!params.department)query.whole_hotel="true";var response=await window.API.list("monthlySchedules",query);return OPS.listItems(response)[0]||null;}
 async function openMonthlySchedule(){
   var params=scheduleParams();
   try{
     var schedule=await findSchedule(params);
-    if(!schedule){schedule=(await window.API.create("monthlySchedules",{year:params.year,month:params.month,department:params.department})).data||null;}
+    if(!schedule){schedule=(await window.API.create("monthlySchedules",{year:params.year,month:params.month,department:params.department,explicit_staff:true})).data||null;}
     if(!schedule){JONE.ui.toast("The monthly schedule could not be opened.","error");return;}
     MS.schedule=schedule;
     msState("");loadCalendar();loadHistory();
@@ -519,6 +520,48 @@ async function editEntry(entry){
   });
   if(result){JONE.ui.toast("Schedule day updated.","success");loadCalendar();}
 }
+async function manageMonthlyStaff(){
+  if(!MS.schedule){JONE.ui.toast("Open a monthly schedule first.","error");return;}
+  if(MS.schedule.status!=="DRAFT"){JONE.ui.toast("Staff selection is editable only on draft schedules. Edit published days individually.","error");return;}
+  var reference=MS.schedule.reference;
+  var body=JONE.el("div");body.innerHTML='<p role="status">Loading staff and shift options…</p>';
+  JONE.ui.modal.open({title:"Add staff to monthly schedule",body:body,size:"modal-lg"});
+  try{
+    var responses=await Promise.all([
+      window.API.request(msUrl(reference,"staff")),
+      window.API.list("shiftPatterns",{active:"true",page_size:100,seed_defaults:"true"}),
+      window.API.list("shiftTemplates",{active:"true",page_size:100}),
+      window.API.list("departments",{page_size:100})
+    ]);
+    var people=safeArray((responses[0].data||{}).staff), patterns=OPS.listItems(responses[1]), templates=OPS.listItems(responses[2]), departments=OPS.listItems(responses[3]);
+    body.innerHTML='<p class="caption">Select staff, then add them or remove them from this draft. Removing staff also removes their draft calendar days. Existing assignments are marked below.</p>'+
+      '<div class="filter-bar"><div class="field"><label class="field-label" for="ms-staff-search">Search staff</label><input class="input" id="ms-staff-search" type="search" placeholder="Search by name"></div>'+
+      '<div class="field"><label class="field-label" for="ms-staff-dept">Department</label><select class="select" id="ms-staff-dept"><option value="">All departments</option>'+departments.map(function(d){return '<option value="'+escAttr(d.code)+'">'+JONE.esc(d.name||d.code)+'</option>';}).join("")+'</select></div>'+
+      '<div class="field"><button class="btn btn-sm btn-outline" type="button" data-ms-select-visible>Select all shown</button></div></div>'+
+      '<div class="field"><label class="field-label" for="ms-staff-pattern">Pattern for selected staff</label><select class="select" id="ms-staff-pattern"><option value="">Keep existing / use staff default</option><option value="default">Clear override / use staff default</option>'+patterns.map(function(p){return '<option value="'+escAttr(p.id)+'">'+JONE.esc(p.code+" · "+p.name)+'</option>';}).join("")+'</select></div>'+
+      '<div class="field"><label class="field-label" for="ms-staff-template">Shift type for selected staff</label><select class="select" id="ms-staff-template"><option value="">Keep existing / use pattern default</option><option value="default">Clear override / use pattern default</option>'+templates.map(function(t){return '<option value="'+escAttr(t.id)+'">'+JONE.esc(t.code+" · "+t.name+" ("+shortTime(t.start_time)+"–"+shortTime(t.end_time)+")")+'</option>';}).join("")+'</select></div>'+
+      '<p class="caption" data-ms-count role="status"></p><div data-ms-list style="max-height:18rem;overflow:auto"></div>'+
+      '<div style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:1rem"><button class="btn btn-sm" type="button" data-ms-add>Add / update selected</button><button class="btn btn-sm btn-outline" type="button" data-ms-remove>Remove selected from draft</button></div>';
+    var chosen=new Set(), list=body.querySelector("[data-ms-list]"), search=body.querySelector("#ms-staff-search"), dept=body.querySelector("#ms-staff-dept");
+    function visible(){var q=search.value.trim().toLowerCase(), d=dept.value.toUpperCase();return people.filter(function(p){return (!q||String(p.name).toLowerCase().indexOf(q)!==-1)&&(!d||String(p.department||"").toUpperCase()===d);});}
+    function render(){var rows=visible();list.innerHTML=rows.length?rows.map(function(p){return '<label class="wf-day-row"><span><input type="checkbox" data-ms-person="'+escAttr(p.id)+'" '+(chosen.has(p.id)?'checked ':'')+'> <strong>'+JONE.esc(p.name)+'</strong><small>'+JONE.esc(p.department||"No department")+(p.assigned?' · Assigned':'')+(!p.eligible?' · Not eligible for new assignment':'')+(p.pattern_id?' · Pattern #'+JONE.esc(p.pattern_id):'')+(p.template_id?' · Shift #'+JONE.esc(p.template_id):'')+'</small></span></label>';}).join(""):'<p class="caption muted">No staff match these filters.</p>';body.querySelector("[data-ms-count]").textContent=chosen.size+" selected · "+people.filter(function(p){return p.assigned;}).length+" assigned";}
+    search.addEventListener("input",render);dept.addEventListener("change",render);
+    list.addEventListener("change",function(event){var el=event.target.closest("[data-ms-person]");if(!el)return;var id=Number(el.getAttribute("data-ms-person"));if(el.checked)chosen.add(id);else chosen.delete(id);render();});
+    body.querySelector("[data-ms-select-visible]").addEventListener("click",function(){visible().forEach(function(p){chosen.add(p.id);});render();});
+    async function save(action){
+      var ids=Array.from(chosen);if(!ids.length){JONE.ui.toast("Select at least one staff member.","error");return;}
+      if(action==="remove"&&!window.confirm("Remove the selected staff and their draft calendar entries? This cannot be undone."))return;
+      var payload={action:action,staff_ids:ids}, pattern=body.querySelector("#ms-staff-pattern").value, template=body.querySelector("#ms-staff-template").value;
+      if(action==="add"&&pattern)payload.pattern_id=pattern==="default"?null:Number(pattern);
+      if(action==="add"&&template)payload.template_id=template==="default"?null:Number(template);
+      var buttons=body.querySelectorAll("button");buttons.forEach(function(b){b.disabled=true;});
+      try{await window.API.request(msUrl(reference,"staff"),{method:"POST",body:payload});JONE.ui.modal.close();JONE.ui.toast("Monthly staff selection saved. Generate to update the calendar.","success");loadCalendar();loadHistory();}
+      catch(err){JONE.ui.toast((err&&err.message)||"Could not update monthly staff.","error");buttons.forEach(function(b){b.disabled=false;});}
+    }
+    body.querySelector("[data-ms-add]").addEventListener("click",function(){save("add");});
+    body.querySelector("[data-ms-remove]").addEventListener("click",function(){save("remove");});render();
+  }catch(err){body.textContent=(err&&err.message)||"Could not load staff. Close and retry.";}
+}
 async function generateMonth(){
   if(!MS.schedule){await openMonthlySchedule();if(!MS.schedule)return;}
   var department=MS.schedule.department||"";
@@ -562,7 +605,7 @@ async function publishMonth(){
     var result=(response&&response.data)||{};
     var conflicts=safeArray(result.conflicts);
     if(conflicts.length){
-      JONE.ui.modal.open({title:"Published with conflicts",body:JONE.el("div",{html:'<p>The schedule is published, but these days could not create a planned shift — fix them on the calendar:</p><div class="wf-day-list">'+conflicts.slice(0,20).map(function(row){return '<div class="wf-day-row"><span><strong>'+JONE.esc(row.staff_name||row.staff||"")+'</strong><small>'+JONE.esc(row.date||"")+'</small></span></div>';}).join("")+'</div>'})});
+      JONE.ui.modal.open({title:"Schedule not published",body:JONE.el("div",{html:'<p>No shifts were published. Fix these conflicts and try again:</p><div class="wf-day-list">'+conflicts.slice(0,20).map(function(row){return '<div class="wf-day-row"><span><strong>'+JONE.esc(row.staff_name||row.staff||("Staff #"+row.staff_id))+'</strong><small>'+JONE.esc(row.date||"")+' · '+JONE.esc(row.error||"Conflict")+'</small></span></div>';}).join("")+'</div>'})});
     }else{
       JONE.ui.toast("Schedule published to staff.","success");
     }
@@ -624,7 +667,7 @@ function patternFields(){
   return [
     {name:"code",label:"Code (unique)",type:"text",required:true,maxlength:40,placeholder:"e.g. P21 or HD-5-2"},
     {name:"name",label:"Name",type:"text",required:true,placeholder:"e.g. 2 days on, 1 day off"},
-    {name:"department",label:"Department (blank = any)",type:"select",options:[{value:"",label:"Any department"}].concat(["Housekeeping","Laundry","Kitchen","Restaurant","Front Desk","Security","Supervisor","Porter","Inventory","Accounts","Procurement","Management","Maintenance"].map(function(name){return{value:name,label:name};}))},
+    {name:"department",label:"Department (blank = any)",type:"select",options:[{value:"",label:"Any department"}].concat(Array.from(document.getElementById("wf-ms-department").options).slice(1).map(function(option){return{value:option.value,label:option.textContent};}))},
     {name:"mode",label:"Pattern type",type:"select",required:true,options:[{value:"SIMPLE",label:"N working days, then M rest days"},{value:"CUSTOM",label:"Custom WORK/OFF sequence"}]},
     {name:"work_days",label:"Consecutive working days",type:"number",min:1,max:31,step:1,help:"Used by the simple pattern: e.g. 5 for five days on."},
     {name:"rest_days",label:"Consecutive rest days",type:"number",min:0,max:31,step:1,help:"e.g. 2 for two days off after the working block."},
@@ -871,6 +914,7 @@ async function loadMySchedule(page){
 /* ───────────── Wiring ───────────── */
 (function wireSchedulingTools(){
   document.querySelectorAll("[data-wf-ms-open]").forEach(function(button){button.addEventListener("click",openMonthlySchedule);});
+  document.querySelectorAll("[data-wf-ms-staff]").forEach(function(button){button.addEventListener("click",manageMonthlyStaff);});
   document.querySelectorAll("[data-wf-ms-generate]").forEach(function(button){button.addEventListener("click",generateMonth);});
   document.querySelectorAll("[data-wf-ms-publish]").forEach(function(button){button.addEventListener("click",publishMonth);});
   document.querySelectorAll("[data-wf-ms-export]").forEach(function(button){button.addEventListener("click",function(){exportMonth(button.getAttribute("data-wf-ms-export"));});});

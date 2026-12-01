@@ -1036,7 +1036,7 @@ const API = (() => {
     return bookingAction(
       "assign-room",
       lookup,
-      { assignment_id: asPositiveInt(assignmentId, "assignment id"), room_id: asPositiveInt(roomId, "room id") },
+      { assignment_id: asPositiveInt(assignmentId, "assignment id"), room_id: asPositiveInt(roomId, "room id"), ...(opts.reason ? { reason: String(opts.reason) } : {}) },
       opts
     );
   };

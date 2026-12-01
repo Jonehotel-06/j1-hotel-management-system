@@ -299,6 +299,9 @@
         actions.push('<button class="btn btn-sm btn-outline" type="button" data-room-guests="' + assignment.id + '">'
           + (guests.length ? "Edit guests" : "Add guest email") + '</button>');
       }
+      var canChange = window.Auth && ((window.Auth.hasCapability && window.Auth.hasCapability("booking.manage")) ||
+        (window.Auth.hasAnyRole && window.Auth.hasAnyRole(["admin", "general_manager", "receptionist"])));
+      if (editable && canChange) actions.push('<button class="btn btn-sm btn-outline" type="button" data-room-change="' + assignment.id + '">Change room</button>');
       if (roomCanBeCheckedIn(assignment)) {
         actions.push('<button class="btn btn-sm" type="button" data-room-checkin="' + assignment.id + '">Check in this room</button>');
       }
@@ -317,6 +320,25 @@
         + '</div>';
     }).join("");
     JONE.icons.inject(host);
+  }
+
+  async function changeRoom(id) {
+    var assignment = ((book && book.room_assignments) || []).find(function(row){return String(row.id)===String(id);});
+    if(!assignment) return;
+    try {
+      var base=window.APP_CONFIG.API_ENDPOINTS.booking.replace(/\/$/, "");
+      var result=await window.API.request(base+"/"+encodeURIComponent(ref)+"/rooms/"+encodeURIComponent(id)+"/replacement-options/");
+      var rooms=(result.data && result.data.rooms)||[];
+      if(!rooms.length){JONE.ui.toast("No suitable replacement rooms are available for these dates.","error");return;}
+      var saved=await JONE.dashboard.formModal({title:"Change Room "+assignment.room_number, submitText:"Change room", fields:[
+        {name:"room_id",label:"Available replacement room",type:"select",required:true,options:rooms.map(function(room){return {value:String(room.id),label:"Room "+room.room_number+" · floor "+room.floor};})},
+        {name:"reason",label:"Reason for room change",type:"textarea",rows:2,help:"Recorded in the audit history."}
+      ], onSubmit:async function(values){
+        var response=await window.API.assignRoom(ref,id,values.room_id,{reason:values.reason||""});
+        return {message:response.message||"Room changed."};
+      }});
+      if(saved){JONE.ui.toast("Room changed successfully.","success");await load();}
+    } catch(err) { JONE.ui.toast((err&&err.message)||"Could not load available rooms.","error"); }
   }
 
   /* The PUT replaces the WHOLE room list, so every save re-sends every room.
@@ -570,6 +592,8 @@
      delegation on the container rather than by per-button listeners. */
   var roomsHost=document.querySelector("[data-bd-rooms]");
   if(roomsHost) roomsHost.addEventListener("click", async function(event){
+    var changeBtn=event.target.closest("[data-room-change]");
+    if(changeBtn){ await changeRoom(changeBtn.getAttribute("data-room-change")); return; }
     var guestBtn=event.target.closest("[data-room-guests]");
     if(guestBtn){ openRoomGuests(guestBtn.getAttribute("data-room-guests")); return; }
     var checkBtn=event.target.closest("[data-room-checkin]");

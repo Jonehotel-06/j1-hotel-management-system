@@ -650,10 +650,10 @@ class MonthlyScheduleSerializer(serializers.ModelSerializer):
         fields = [
             "id", "reference", "title", "year", "month", "department", "status",
             "created_by_email", "published_by_email", "published_at", "notes",
-            "entry_count", "work_day_count", "created_at", "updated_at",
+            "entry_count", "work_day_count", "explicit_staff", "created_at", "updated_at",
         ]
         read_only_fields = ["id", "reference", "status", "created_by_email", "published_by_email", "published_at",
-                            "entry_count", "work_day_count", "created_at", "updated_at"]
+                            "entry_count", "work_day_count", "explicit_staff", "created_at", "updated_at"]
 
 
 class MonthlyScheduleEntrySerializer(serializers.ModelSerializer):

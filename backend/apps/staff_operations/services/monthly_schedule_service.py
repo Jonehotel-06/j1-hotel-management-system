@@ -14,6 +14,7 @@ from datetime import date, datetime, time, timedelta
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.accounts.capabilities import has_capability
@@ -22,7 +23,7 @@ from apps.audit.services import log_action
 from apps.core.utils import hotel_today
 
 from ..models import (
-    AttendanceRecord, LeaveRequest, MonthlySchedule, MonthlyScheduleEntry,
+    AttendanceRecord, LeaveRequest, MonthlySchedule, MonthlyScheduleEntry, MonthlyScheduleStaff, StaffProfile,
     PublicHoliday, ShiftAssignment, ShiftPattern, ShiftTemplate,
 )
 from .staff_operations_service import cancel_shift_assignment, create_shift_assignment
@@ -100,6 +101,8 @@ def _staff_for_schedule(schedule: MonthlySchedule):
         User.objects.filter(is_active=True)
         .exclude(role=User.Role.GUEST)
         .exclude(role=User.Role.ADMIN)
+        .exclude(staff_profile__employment_status__in=[StaffProfile.EmploymentStatus.INACTIVE, StaffProfile.EmploymentStatus.SUSPENDED])
+        .filter(Q(staff_profile__employment_end_date__isnull=True) | Q(staff_profile__employment_end_date__gt=hotel_today()))
         .select_related("staff_profile")
     )
     if schedule.department:
@@ -214,16 +217,27 @@ def generate_monthly_schedule(
     """
     _require_shift_manage(actor)
     schedule = MonthlySchedule.objects.select_for_update().get(pk=schedule.pk)
-    if schedule.status == MonthlySchedule.Status.ARCHIVED:
-        raise ValidationError("An archived schedule cannot be regenerated.")
+    if schedule.status != MonthlySchedule.Status.DRAFT:
+        raise ValidationError("Only draft schedules can be regenerated; edit published days individually.")
     start, end = month_bounds(schedule.year, schedule.month)
     if patterns is None:
         patterns = list(ShiftPattern.objects.filter(is_active=True).select_related("default_template"))
         if not patterns:
             patterns = ensure_default_shift_patterns_and_templates()
     staff_list = _staff_for_schedule(schedule)
-    if staff_ids:
+    roster = {}
+    if schedule.explicit_staff:
+        roster = {r.staff_id: r for r in MonthlyScheduleStaff.objects.filter(schedule=schedule).select_related("pattern", "template")}
+        if not roster:
+            raise ValidationError("Add staff to this monthly schedule before generating it.")
+        staff_list = [u for u in staff_list if u.pk in roster]
+        if set(roster) != {u.pk for u in staff_list}:
+            raise ValidationError("Some assigned staff are no longer eligible. Review the roster before generating.")
+    if staff_ids is not None:
         wanted = set(int(x) for x in staff_ids)
+        available = {u.pk for u in staff_list}
+        if not wanted or not wanted.issubset(available):
+            raise ValidationError({"staff_ids": "Select eligible staff assigned to this schedule."})
         staff_list = [u for u in staff_list if u.pk in wanted]
     holidays = _holiday_dates(start, end)
     created = updated = skipped_manual = 0
@@ -243,8 +257,11 @@ def generate_monthly_schedule(
 
     for staff in staff_list:
         dept = _department_of(staff)
-        pattern = forced_pattern or _pattern_for(staff, dept, patterns)
-        template = forced_template or _template_for(pattern, dept)
+        member = roster.get(staff.pk)
+        if member and ((member.pattern_id and not member.pattern.is_active) or (member.template_id and not member.template.is_active)):
+            raise ValidationError("An assigned staff override is inactive. Update the roster before generating.")
+        pattern = forced_pattern or (member.pattern if member and member.pattern_id else None) or _pattern_for(staff, dept, patterns)
+        template = forced_template or (member.template if member and member.template_id else None) or _template_for(pattern, dept)
         leave_days = _approved_leave_dates(staff, start, end)
         # Pattern phase is anchored to the 1st of the month so regeneration is stable.
         for offset in range((end - start).days + 1):
@@ -348,6 +365,8 @@ def _sync_published_entry(*, entry: MonthlyScheduleEntry, actor: User) -> None:
     """Keep the materialised ShiftAssignment in step with a published entry."""
     existing = entry.shift_assignment
     datetimes = _entry_datetimes(entry)
+    if existing is not None and existing.status == ShiftAssignment.Status.COMPLETED:
+        raise ValidationError("A completed shift cannot be changed through the schedule. Use the authorised correction workflow.")
     if datetimes is None:
         if existing is not None and existing.status == ShiftAssignment.Status.SCHEDULED:
             cancel_shift_assignment(shift=existing, actor=actor, reason=f"Monthly schedule entry changed to {entry.day_type}.")
@@ -356,14 +375,17 @@ def _sync_published_entry(*, entry: MonthlyScheduleEntry, actor: User) -> None:
         return
     start_dt, end_dt = datetimes
     if existing is not None and existing.status == ShiftAssignment.Status.SCHEDULED:
-        if existing.planned_start_at == start_dt and existing.planned_end_at == end_dt:
+        if (existing.planned_start_at == start_dt and existing.planned_end_at == end_dt
+                and existing.template_id == entry.template_id and existing.department == (entry.department or "")):
             return
         cancel_shift_assignment(shift=existing, actor=actor, reason="Monthly schedule entry rescheduled.")
         entry.shift_assignment = None
     shift, _ = create_shift_assignment(
         staff=entry.staff, actor=actor, planned_start_at=start_dt, planned_end_at=end_dt,
         template=entry.template, department=entry.department or "",
-        idempotency_key=f"monthly:{entry.schedule.reference}:{entry.staff_id}:{entry.date.isoformat()}",
+        # Each authorised edit is a new operation. Reusing the original
+        # publish key would return the now-cancelled shift without recreating it.
+        idempotency_key=f"monthly-edit:{entry.pk}:{secrets.token_hex(16)}",
     )
     shift.monthly_schedule = entry.schedule
     shift.save(update_fields=["monthly_schedule", "updated_at"])
@@ -375,9 +397,9 @@ def _sync_published_entry(*, entry: MonthlyScheduleEntry, actor: User) -> None:
 def publish_monthly_schedule(*, schedule: MonthlySchedule, actor: User) -> dict:
     """Materialise WORK entries as ShiftAssignments and lock the schedule.
 
-    Conflicts (overlap / approved leave) are reported per entry instead of
-    aborting the whole publish, so the manager can fix the offending day and
-    re-publish. Already-materialised entries are skipped (idempotent).
+    Conflicts (overlap / approved leave) are reported per entry and the
+    materialisation is rolled back, leaving the draft for correction. Existing
+    materialised entries are skipped on a successful idempotent retry.
     """
     _require_shift_manage(actor)
     schedule = MonthlySchedule.objects.select_for_update().get(pk=schedule.pk)
@@ -385,38 +407,65 @@ def publish_monthly_schedule(*, schedule: MonthlySchedule, actor: User) -> dict:
         return {"created": 0, "skipped": 0, "conflicts": [], "already_published": True}
     if schedule.status == MonthlySchedule.Status.ARCHIVED:
         raise ValidationError("An archived schedule cannot be published.")
+    if schedule.explicit_staff:
+        roster_ids = set(schedule.staff_roster.values_list("staff_id", flat=True))
+        if not roster_ids:
+            raise ValidationError("Add staff before publishing the schedule.")
+        start, end = month_bounds(schedule.year, schedule.month)
+        expected_days = (end - start).days + 1
+        from django.db.models import Count
+        counts = dict(schedule.entries.filter(staff_id__in=roster_ids).values("staff_id").annotate(total=Count("id")).values_list("staff_id", "total"))
+        if any(counts.get(staff_id, 0) != expected_days for staff_id in roster_ids):
+            raise ValidationError("Generate the complete schedule for every assigned staff member before publishing.")
     created = skipped = 0
     conflicts: list[dict] = []
-    entries = MonthlyScheduleEntry.objects.select_related("staff", "template").filter(schedule=schedule).order_by("date", "staff_id")
-    for entry in entries:
-        if entry.day_type != MonthlyScheduleEntry.DayType.WORK:
-            continue
-        if entry.shift_assignment_id:
-            skipped += 1
-            continue
-        datetimes = _entry_datetimes(entry)
-        if datetimes is None:
-            conflicts.append({"entry_id": entry.pk, "staff_id": entry.staff_id, "date": entry.date.isoformat(),
-                              "error": "Working day has no shift times. Set a template or start/end times."})
-            continue
-        start_dt, end_dt = datetimes
-        try:
-            shift, was_created = create_shift_assignment(
-                staff=entry.staff, actor=actor, planned_start_at=start_dt, planned_end_at=end_dt,
-                template=entry.template, department=entry.department or "",
-                idempotency_key=f"monthly:{schedule.reference}:{entry.staff_id}:{entry.date.isoformat()}",
-            )
-            shift.monthly_schedule = schedule
-            shift.save(update_fields=["monthly_schedule", "updated_at"])
-            entry.shift_assignment = shift
-            entry.save(update_fields=["shift_assignment", "updated_at"])
-            if was_created:
-                created += 1
-            else:
-                skipped += 1
-        except ValidationError as exc:
-            message = exc.messages[0] if getattr(exc, "messages", None) else str(exc)
-            conflicts.append({"entry_id": entry.pk, "staff_id": entry.staff_id, "date": entry.date.isoformat(), "error": message})
+    with transaction.atomic():
+        entries = MonthlyScheduleEntry.objects.select_related("staff", "template", "shift_assignment").filter(schedule=schedule).order_by("date", "staff_id")
+        for entry in entries:
+            if entry.day_type != MonthlyScheduleEntry.DayType.WORK:
+                continue
+            if entry.shift_assignment_id:
+                if entry.shift_assignment.status not in (ShiftAssignment.Status.SCHEDULED, ShiftAssignment.Status.COMPLETED):
+                    conflicts.append({"entry_id": entry.pk, "staff_id": entry.staff_id, "staff_name": entry.staff.full_name,
+                                      "date": entry.date.isoformat(), "error": "The linked shift has been cancelled."})
+                else:
+                    skipped += 1
+                continue
+            datetimes = _entry_datetimes(entry)
+            if datetimes is None:
+                conflicts.append({"entry_id": entry.pk, "staff_id": entry.staff_id, "staff_name": entry.staff.full_name, "date": entry.date.isoformat(),
+                                  "error": "Working day has no shift times. Set a template or start/end times."})
+                continue
+            start_dt, end_dt = datetimes
+            try:
+                shift, was_created = create_shift_assignment(
+                    staff=entry.staff, actor=actor, planned_start_at=start_dt, planned_end_at=end_dt,
+                    template=entry.template, department=entry.department or "",
+                    idempotency_key=f"monthly:{schedule.reference}:{entry.staff_id}:{entry.date.isoformat()}",
+                )
+                if (shift.status != ShiftAssignment.Status.SCHEDULED or shift.staff_id != entry.staff_id
+                        or shift.planned_start_at != start_dt or shift.planned_end_at != end_dt):
+                    conflicts.append({"entry_id": entry.pk, "staff_id": entry.staff_id,
+                                      "staff_name": entry.staff.full_name, "date": entry.date.isoformat(),
+                                      "error": "An earlier shift with this schedule key no longer matches. Correct the shift before publishing."})
+                    continue
+                shift.monthly_schedule = schedule
+                shift.save(update_fields=["monthly_schedule", "updated_at"])
+                entry.shift_assignment = shift
+                entry.save(update_fields=["shift_assignment", "updated_at"])
+                if was_created:
+                    created += 1
+                else:
+                    skipped += 1
+            except ValidationError as exc:
+                message = exc.messages[0] if getattr(exc, "messages", None) else str(exc)
+                conflicts.append({"entry_id": entry.pk, "staff_id": entry.staff_id, "staff_name": entry.staff.full_name, "date": entry.date.isoformat(), "error": message})
+        if conflicts:
+            transaction.set_rollback(True)
+    if conflicts:
+        log_action(actor=actor, action="MONTHLY_SCHEDULE_PUBLISH_BLOCKED", instance=schedule,
+                   metadata={"reference": schedule.reference, "conflicts": len(conflicts)})
+        return {"created": 0, "skipped": 0, "conflicts": conflicts, "already_published": False, "published": False}
     schedule.status = MonthlySchedule.Status.PUBLISHED
     schedule.published_by = actor
     schedule.published_at = timezone.now()
@@ -424,7 +473,7 @@ def publish_monthly_schedule(*, schedule: MonthlySchedule, actor: User) -> dict:
     log_action(actor=actor, action="MONTHLY_SCHEDULE_PUBLISHED", instance=schedule,
                metadata={"reference": schedule.reference, "created": created, "skipped": skipped,
                          "conflicts": len(conflicts)})
-    return {"created": created, "skipped": skipped, "conflicts": conflicts, "already_published": False}
+    return {"created": created, "skipped": skipped, "conflicts": conflicts, "already_published": False, "published": True}
 
 
 def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

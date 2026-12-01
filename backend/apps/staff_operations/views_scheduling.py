@@ -5,9 +5,10 @@ import calendar
 from datetime import date
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Q
 from drf_spectacular.utils import extend_schema
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.views import APIView
 
@@ -58,7 +59,9 @@ class ShiftPatternListCreateView(APIView):
         queryset = ShiftPattern.objects.all().order_by("department", "name")
         if active := request.query_params.get("active"):
             queryset = queryset.filter(is_active=active.lower() in ("1", "true", "yes"))
-        if dept := request.query_params.get("department"):
+        if request.query_params.get("whole_hotel") == "true":
+            queryset = queryset.filter(department="")
+        elif dept := request.query_params.get("department"):
             norm_dept = svc._norm_dept(dept)
             queryset = queryset.filter(Q(department__iexact=dept) | Q(department__iexact=norm_dept) | Q(department=""))
         return _page(self, request, queryset, ShiftPatternSerializer)
@@ -154,7 +157,7 @@ class MonthlyScheduleListCreateView(APIView):
             reference=f"MSCH-{_tz.now():%Y%m%d}-{secrets.token_hex(6).upper()}",
             title=str(request.data.get("title") or "")[:160],
             year=year, month=month, department=department,
-            created_by=request.user, notes=str(request.data.get("notes") or "")[:5000],
+            created_by=request.user, notes=str(request.data.get("notes") or "")[:5000], explicit_staff=request.data.get("explicit_staff") is True,
         )
         log_action(actor=request.user, action="MONTHLY_SCHEDULE_CREATED", instance=schedule, request=request,
                    metadata={"reference": schedule.reference})
@@ -195,6 +198,82 @@ class MonthlyScheduleDetailView(APIView):
         return success_response(MonthlyScheduleSerializer(schedule).data, message="Monthly schedule updated.")
 
 
+class MonthlyRosterRequest(serializers.Serializer):
+    action = serializers.ChoiceField(choices=("add", "remove"))
+    staff_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False, max_length=1000)
+    pattern_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    template_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+
+@extend_schema(tags=["Admin · Staff operations"], summary="Manage staff assigned to a draft monthly schedule")
+class MonthlyScheduleStaffView(APIView):
+    permission_classes = [HasCapability]
+    required_capability = "shift.manage"
+
+    def get(self, request, reference):
+        from .models import MonthlyScheduleStaff
+        schedule = _schedule_or_404(reference)
+        roster = {r.staff_id: r for r in MonthlyScheduleStaff.objects.filter(schedule=schedule)}
+        # Existing generated schedules can be migrated to explicit selection on first edit.
+        legacy = set(schedule.entries.values_list("staff_id", flat=True)) if not schedule.explicit_staff else set()
+        eligible = {u.pk: u for u in svc._staff_for_schedule(schedule)}
+        all_ids = set(eligible) | set(roster) | legacy
+        users = User.objects.filter(pk__in=all_ids).select_related("staff_profile").order_by("last_name", "first_name", "pk")
+        return success_response({"explicit_staff": schedule.explicit_staff, "staff": [{
+            "id": u.pk, "name": u.full_name or u.email, "department": svc._department_of(u),
+            "eligible": u.pk in eligible, "assigned": u.pk in roster or u.pk in legacy,
+            "pattern_id": roster[u.pk].pattern_id if u.pk in roster else None,
+            "template_id": roster[u.pk].template_id if u.pk in roster else None,
+        } for u in users]})
+
+    @transaction.atomic
+    def post(self, request, reference):
+        from .models import MonthlyScheduleStaff, ShiftTemplate
+        serializer = MonthlyRosterRequest(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        schedule = MonthlySchedule.objects.select_for_update().filter(reference=reference).first()
+        if schedule is None:
+            raise NotFound("Monthly schedule not found.")
+        if schedule.status != MonthlySchedule.Status.DRAFT:
+            raise ValidationError("Staff can only be added or removed on a draft schedule.")
+        ids = set(data["staff_ids"])
+        if len(ids) != len(data["staff_ids"]):
+            raise ValidationError({"staff_ids": "Duplicate staff IDs are not allowed."})
+        # Converting a legacy generated schedule retains all of its existing staff.
+        if not schedule.explicit_staff:
+            legacy = set(schedule.entries.values_list("staff_id", flat=True))
+            MonthlyScheduleStaff.objects.bulk_create([MonthlyScheduleStaff(schedule=schedule, staff_id=i) for i in legacy], ignore_conflicts=True)
+            schedule.explicit_staff = True
+            schedule.save(update_fields=["explicit_staff", "updated_at"])
+        if data["action"] == "add":
+            eligible = {u.pk for u in svc._staff_for_schedule(schedule)}
+            if not ids.issubset(eligible):
+                raise ValidationError({"staff_ids": "All staff must be active and within the schedule department."})
+            pattern = ShiftPattern.objects.filter(pk=data.get("pattern_id"), is_active=True).first() if data.get("pattern_id") else None
+            template = ShiftTemplate.objects.filter(pk=data.get("template_id"), is_active=True).first() if data.get("template_id") else None
+            if data.get("pattern_id") and not pattern:
+                raise ValidationError({"pattern_id": "Choose an active pattern."})
+            if data.get("template_id") and not template:
+                raise ValidationError({"template_id": "Choose an active shift template."})
+            for staff_id in ids:
+                obj, created = MonthlyScheduleStaff.objects.get_or_create(schedule=schedule, staff_id=staff_id)
+                if "pattern_id" in data: obj.pattern = pattern
+                if "template_id" in data: obj.template = template
+                if not created: obj.save(update_fields=["pattern", "template", "updated_at"])
+                elif pattern or template:
+                    obj.save(update_fields=["pattern", "template", "updated_at"])
+        else:
+            if not ids.issubset(set(MonthlyScheduleStaff.objects.filter(schedule=schedule, staff_id__in=ids).values_list("staff_id", flat=True))):
+                raise ValidationError({"staff_ids": "Only assigned staff can be removed."})
+            schedule.entries.filter(staff_id__in=ids).delete()
+            MonthlyScheduleStaff.objects.filter(schedule=schedule, staff_id__in=ids).delete()
+        log_action(actor=request.user, action="MONTHLY_SCHEDULE_STAFF_CHANGED", instance=schedule,
+                   metadata={"reference": schedule.reference, "action": data["action"], "staff_ids": sorted(ids),
+                             "pattern_id": data.get("pattern_id"), "template_id": data.get("template_id")}, request=request)
+        return success_response({"assigned_count": schedule.staff_roster.count()}, message="Monthly staff selection updated.")
+
+
 @extend_schema(tags=["Admin · Staff operations"], summary="Auto-generate a monthly schedule from patterns")
 class MonthlyScheduleGenerateView(APIView):
     permission_classes = [HasCapability]
@@ -230,7 +309,7 @@ class MonthlySchedulePublishView(APIView):
             raise ValidationError(exc.message_dict if hasattr(exc, "error_dict") else {"detail": exc.messages})
         message = "Monthly schedule published."
         if result.get("conflicts"):
-            message = f"Published with {len(result['conflicts'])} conflict(s) to fix — see conflicts list."
+            message = f"Schedule not published: resolve {len(result['conflicts'])} conflict(s) and retry."
         return success_response(result, message=message)
 
 

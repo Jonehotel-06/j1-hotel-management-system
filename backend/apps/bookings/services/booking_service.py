@@ -1729,24 +1729,36 @@ def confirm_manual_booking(booking: Booking, *, staff_user, request=None):
 
 
 @transaction.atomic
-def assign_room(assignment: BookingRoom, *, new_room: Room, staff_user, request=None):
+def assign_room(assignment: BookingRoom, *, new_room: Room, staff_user, request=None, reason=""):
     """Re-point one assignment at a different physical room (validated).
 
     Serializes on the room-type row (same lock as create_booking) so two staff
     members assigning the same room at nearly the same time cannot both pass
     the overlap re-check below."""
-    booking = assignment.booking
+    # Lock the booking and re-read the assignment; the view's objects may be stale.
+    booking = Booking.objects.select_for_update().get(pk=assignment.booking_id)
+    assignment = BookingRoom.objects.select_for_update().select_related("room").get(pk=assignment.pk, booking=booking)
+    if booking.status not in (Booking.Status.PENDING, Booking.Status.CONFIRMED, Booking.Status.CHECKED_IN):
+        raise BookingStateError("Rooms cannot be changed for a closed booking.")
+    if booking.status == Booking.Status.PENDING and (not booking.expires_at or booking.expires_at <= timezone.now()):
+        raise BookingStateError("This pending booking no longer holds a room.")
+    RoomType.objects.select_for_update().get(pk=booking.room_type_id)
+    new_room = Room.objects.select_for_update().get(pk=new_room.pk)
     if new_room.room_type_id != booking.room_type_id:
         raise BookingStateError("The room must match the booking's room type.")
-    RoomType.objects.select_for_update().get(pk=booking.room_type_id)
-    new_room.refresh_from_db()
+    if new_room.pk == assignment.room_id:
+        return assignment
+    if booking.room_assignments.exclude(pk=assignment.pk).filter(room=new_room).exists():
+        raise RoomUnavailableError("This room is already assigned to another room in this booking.")
+    if new_room.status == Room.Status.OCCUPIED:
+        raise RoomUnavailableError(f"Room {new_room.room_number} is occupied.")
     # ONE readiness rule (apps.bookings.services.availability): active, not in
     # an operational outage, and housekeeping has released it as CLEAN. A room
     # that is dirty or awaiting inspection must not receive a guest, even when
     # staff drive the change directly through the API.
-    reason = availability.unready_room_reason(new_room)
-    if reason:
-        raise RoomUnavailableError(reason)
+    readiness_reason = availability.unready_room_reason(new_room)
+    if readiness_reason:
+        raise RoomUnavailableError(readiness_reason)
     conflicts = availability.blocked_room_ids(
         room_type_id=booking.room_type_id,
         check_in=assignment.check_in,
@@ -1757,13 +1769,43 @@ def assign_room(assignment: BookingRoom, *, new_room: Room, staff_user, request=
         raise RoomUnavailableError(
             f"Room {new_room.room_number} is already reserved for overlapping dates."
         )
-    old_number = assignment.room.room_number
+    old_room = Room.objects.select_for_update().get(pk=assignment.room_id)
+    old_number = old_room.room_number
     assignment.room = new_room
     assignment.save(update_fields=["room", "updated_at"])
+    if assignment.checked_in_at is not None and booking.status == Booking.Status.CHECKED_IN:
+        new_room.status = Room.Status.OCCUPIED
+        new_room.save(update_fields=["status", "updated_at"])
+        # Preserve physical occupancy history rather than rewriting the old row.
+        from apps.stays.models import Stay, StayEvent, StayRoom
+        stay = Stay.objects.select_for_update().filter(booking=booking, status=Stay.Status.IN_HOUSE).first()
+        if stay is not None:
+            moved_at = timezone.now()
+            StayRoom.objects.filter(stay=stay, booking_room=assignment, released_at__isnull=True).update(
+                released_at=moved_at, actual_check_out_at=moved_at, updated_at=moved_at,
+            )
+            StayRoom.objects.create(stay=stay, booking_room=assignment, room=new_room,
+                                    assigned_at=moved_at, actual_check_in_at=moved_at,
+                                    assigned_by=staff_user, assignment_reason=reason[:255])
+            StayEvent.objects.create(stay=stay, type=StayEvent.Type.ROOM_ASSIGNED, actor=staff_user,
+                                     occurred_at=moved_at, details={"previous_room": old_number,
+                                     "room_number": new_room.room_number, "reason": reason,
+                                     "booking_room_id": assignment.pk})
+        # Only release if no other checked-in stay still points at the old room.
+        still_occupied = BookingRoom.objects.filter(
+            room=old_room, checked_in_at__isnull=False, booking__status=Booking.Status.CHECKED_IN,
+        ).exists() or StayRoom.objects.filter(
+            room=old_room, released_at__isnull=True, stay__status=Stay.Status.IN_HOUSE,
+        ).exists()
+        if not still_occupied:
+            if old_room.status == Room.Status.OCCUPIED:
+                old_room.status = Room.Status.AVAILABLE
+            old_room.housekeeping_status = Room.HousekeepingStatus.DIRTY
+            old_room.save(update_fields=["status", "housekeeping_status", "updated_at"])
     log_action(
         actor=staff_user, action="ROOM_ASSIGNED", instance=booking,
         changes={"room": [old_number, new_room.room_number]},
-        metadata={"reference": booking.booking_reference},
+        metadata={"reference": booking.booking_reference, "reason": reason},
         request=request,
         summary=f"Booking {booking.booking_reference}: room {old_number} → {new_room.room_number}",
     )

@@ -49,7 +49,7 @@ from .serializers_admin import (
     SettleGuestBalanceSerializer,
 )
 from .serializers import ReceiptSerializer
-from .services import booking_service, extension_service
+from .services import availability, booking_service, extension_service
 from .services.receipt_email import render_receipt_email
 
 logger = logging.getLogger("apps")
@@ -763,6 +763,29 @@ class AdminBookingNoShowView(_BookingActionView):
                                 data={"booking_reference": booking.booking_reference, "status": booking.status})
 
 
+@extend_schema(tags=["Admin · Bookings"], summary="List suitable replacement rooms for an assignment")
+class AdminBookingReplacementRoomsView(APIView):
+    permission_classes = [BookingManageAccess]
+
+    def get(self, request, lookup, assignment_id):
+        booking = _get_admin_booking(lookup)
+        assignment = booking.room_assignments.filter(pk=assignment_id).first()
+        if assignment is None:
+            raise NotFound("Room assignment not found on this booking.")
+        if booking.status not in (Booking.Status.PENDING, Booking.Status.CONFIRMED, Booking.Status.CHECKED_IN):
+            from apps.core.exceptions import BookingStateError
+            raise BookingStateError("Rooms cannot be changed for a closed booking.")
+        if booking.status == Booking.Status.PENDING and (not booking.expires_at or booking.expires_at <= timezone.now()):
+            from apps.core.exceptions import BookingStateError
+            raise BookingStateError("This pending booking no longer holds a room.")
+        rooms = availability.available_rooms_queryset(
+            room_type=booking.room_type, check_in=assignment.check_in, check_out=assignment.check_out,
+            exclude_booking_id=booking.pk, exclude_room_ids=booking.room_assignments.values_list("room_id", flat=True),
+        ).exclude(status=Room.Status.OCCUPIED)
+        return success_response({"rooms": [{"id": room.pk, "room_number": room.room_number, "floor": room.floor} for room in rooms],
+                                 "check_in": assignment.check_in, "check_out": assignment.check_out})
+
+
 @extend_schema(tags=["Admin · Bookings"], summary="Assign/change a physical room")
 class AdminBookingAssignRoomView(_BookingActionView):
     def perform(self, booking, request, data):
@@ -776,7 +799,7 @@ class AdminBookingAssignRoomView(_BookingActionView):
         if room is None:
             raise NotFound("Room not found.")
         assignment = booking_service.assign_room(
-            assignment, new_room=room, staff_user=request.user, request=request
+            assignment, new_room=room, staff_user=request.user, request=request, reason=data.get("reason", "")
         )
         return success_response(
             {"assignment_id": assignment.pk, "room_number": assignment.room.room_number},
