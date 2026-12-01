@@ -221,7 +221,9 @@ def record_stock_movement(
         raise ValidationError("Inactive stock locations cannot receive new movements.")
     quantity_delta = _quantity(quantity_delta, field="quantity_delta")
     balance = _locked_balance(item=item, location=location)
-    new_quantity = (Decimal(balance.quantity_on_hand) + quantity_delta).quantize(QTY)
+    previous_quantity = Decimal(balance.quantity_on_hand).quantize(QTY)
+    had_prior_movement = balance.last_movement_at is not None
+    new_quantity = (previous_quantity + quantity_delta).quantize(QTY)
     if new_quantity < Decimal("0.0000") and not allow_negative:
         # Genuine shortage at THIS store: name the requested quantity, the
         # available quantity, the base unit and the selected store so the
@@ -260,7 +262,136 @@ def record_stock_movement(
     balance.quantity_on_hand = new_quantity
     balance.last_movement_at = movement.occurred_at
     balance.save(update_fields=["quantity_on_hand", "last_movement_at", "updated_at"])
+    _evaluate_stock_balance_notification(
+        item=item,
+        location=location,
+        previous_quantity=previous_quantity,
+        new_quantity=new_quantity,
+        had_prior_movement=had_prior_movement,
+    )
     return movement, True
+
+
+INVENTORY_ALERT_ROLES = (
+    "ADMIN",
+    "GENERAL_MANAGER",
+    "MANAGER",
+    "STOREKEEPER",
+    "PROCUREMENT_OFFICER",
+    "INVENTORY_CLERK",
+)
+
+
+def _stock_alert_state(quantity, reorder_level) -> str:
+    """Classify a stock balance into HEALTHY, LOW_STOCK, or OUT_OF_STOCK."""
+    qty = Decimal(str(quantity if quantity is not None else 0)).quantize(QTY)
+    threshold = Decimal(str(reorder_level if reorder_level is not None else 0)).quantize(QTY)
+    if qty <= Decimal("0.0000"):
+        return "OUT_OF_STOCK"
+    if threshold > Decimal("0.0000") and qty <= threshold:
+        return "LOW_STOCK"
+    return "HEALTHY"
+
+
+def _fmt_qty(value: Decimal) -> str:
+    d = Decimal(str(value or 0)).quantize(QTY)
+    normalized = d.normalize()
+    text = format(normalized, "f")
+    return text if "." not in text else text.rstrip("0").rstrip(".")
+
+
+def _emit_inventory_stock_notification(*, item: StockItem, location: StockLocation, quantity_on_hand: Decimal, alert_state: str) -> None:
+    """Send a deduplicated low-stock or out-of-stock notification to inventory/management staff."""
+    try:
+        from apps.accounts.models import User
+        from apps.notifications.models import Notification
+        from apps.notifications.services import notify_users
+
+        unit_str = unit_label(item.base_unit)
+        qty_str = _fmt_qty(quantity_on_hand)
+        reorder_str = _fmt_qty(item.reorder_level)
+        if alert_state == "OUT_OF_STOCK":
+            notif_type = Notification.Type.INVENTORY_OUT_OF_STOCK
+            title = f"Out of stock: {item.name} ({item.sku}) at {location.name}"[:150]
+            message = (
+                f"{item.name} (SKU: {item.sku}) at {location.code} — {location.name} is out of stock "
+                f"(on hand: {qty_str} {unit_str}, reorder threshold: {reorder_str} {unit_str}). "
+                "Immediate replenishment is required."
+            )
+            link = f"/dashboard/inventory.html?stock_status=OUT_OF_STOCK&search={item.sku}"
+        elif alert_state == "LOW_STOCK":
+            notif_type = Notification.Type.INVENTORY_LOW_STOCK
+            title = f"Low stock alert: {item.name} ({item.sku}) at {location.name}"[:150]
+            message = (
+                f"{item.name} (SKU: {item.sku}) at {location.code} — {location.name} has fallen to "
+                f"{qty_str} {unit_str} (at or below reorder threshold of {reorder_str} {unit_str})."
+            )
+            link = f"/dashboard/inventory.html?stock_status=LOW_STOCK&search={item.sku}"
+        else:
+            return
+
+        recipients = list(User.objects.filter(is_active=True, role__in=INVENTORY_ALERT_ROLES))
+        if not recipients:
+            return
+        notify_users(recipients, type=notif_type, title=title, message=message, link=link)
+    except Exception:
+        logger.exception("Failed to emit inventory stock alert for %s @ %s", item.sku, location.code)
+
+
+def _evaluate_stock_balance_notification(
+    *,
+    item: StockItem,
+    location: StockLocation,
+    previous_quantity: Decimal,
+    new_quantity: Decimal,
+    had_prior_movement: bool,
+) -> None:
+    """Emit a notification only when a balance transitions into LOW_STOCK or OUT_OF_STOCK.
+
+    * HEALTHY -> LOW_STOCK emits INVENTORY_LOW_STOCK.
+    * HEALTHY / LOW_STOCK -> OUT_OF_STOCK emits INVENTORY_OUT_OF_STOCK.
+    * Repeated deductions while already in LOW_STOCK (without dropping to 0) do not spam.
+    * Replenishment back to HEALTHY resets the state so a future drop triggers a new alert.
+    """
+    prev_state = "HEALTHY" if not had_prior_movement else _stock_alert_state(previous_quantity, item.reorder_level)
+    new_state = _stock_alert_state(new_quantity, item.reorder_level)
+    if new_state == "HEALTHY" or new_state == prev_state:
+        return
+    if new_state == "OUT_OF_STOCK":
+        _emit_inventory_stock_notification(
+            item=item,
+            location=location,
+            quantity_on_hand=new_quantity,
+            alert_state="OUT_OF_STOCK",
+        )
+    elif new_state == "LOW_STOCK" and prev_state == "HEALTHY":
+        _emit_inventory_stock_notification(
+            item=item,
+            location=location,
+            quantity_on_hand=new_quantity,
+            alert_state="LOW_STOCK",
+        )
+
+
+def evaluate_item_stock_threshold_alerts(*, item: StockItem, previous_reorder_level: Decimal) -> None:
+    """Evaluate existing store balances when a StockItem's reorder_level is updated."""
+    if not item.is_active:
+        return
+    old_threshold = Decimal(str(previous_reorder_level if previous_reorder_level is not None else 0)).quantize(QTY)
+    new_threshold = Decimal(str(item.reorder_level if item.reorder_level is not None else 0)).quantize(QTY)
+    if old_threshold == new_threshold:
+        return
+    balances = list(StockBalance.objects.select_related("location").filter(item=item, location__is_active=True))
+    for balance in balances:
+        prev_state = _stock_alert_state(balance.quantity_on_hand, old_threshold)
+        new_state = _stock_alert_state(balance.quantity_on_hand, new_threshold)
+        if new_state != prev_state and new_state in ("LOW_STOCK", "OUT_OF_STOCK"):
+            _emit_inventory_stock_notification(
+                item=item,
+                location=balance.location,
+                quantity_on_hand=balance.quantity_on_hand,
+                alert_state=new_state,
+            )
 
 
 def _department(value, *, field="department"):

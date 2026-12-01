@@ -89,3 +89,38 @@ test("navigation exposes stock and purchasing only to the inventory operational 
   assert.match(nav, /Procurement[\s\S]*capabilities: \["procurement\.manage", "procurement\.approve"\]/);
   assert.match(nav, /storekeeper[\s\S]*procurement_officer/);
 });
+
+test("inventory and notifications dashboards expose low-stock and out-of-stock filters, status counts, and deep links", () => {
+  const inventory = fs.readFileSync(path.join(FRONTEND, "dashboard", "inventory.html"), "utf8");
+  const notifications = fs.readFileSync(path.join(FRONTEND, "dashboard", "notifications.html"), "utf8");
+  const notificationDetails = fs.readFileSync(path.join(FRONTEND, "dashboard", "notification-details.html"), "utf8");
+
+  assert.match(inventory, /value="LOW_STOCK"/);
+  assert.match(inventory, /value="OUT_OF_STOCK"/);
+  assert.match(inventory, /value="NEEDS_REORDER"/);
+  assert.match(inventory, /value="HEALTHY"/);
+  assert.match(inventory, /data-inv-status-summary/);
+  assert.match(inventory, /data-inv-item-stock-status/);
+  assert.match(inventory, /params\.stock_status=/);
+
+  assert.match(notifications, /data-notif-type/);
+  assert.match(notifications, /value="INVENTORY_LOW_STOCK"/);
+  assert.match(notifications, /value="INVENTORY_OUT_OF_STOCK"/);
+  assert.match(notifications, /alertTriangle/);
+
+  assert.match(notificationDetails, /Open inventory item/);
+});
+
+test("workforce and staff-profile dashboards wire canonical department codes, optional pattern generation, and monthly roster", () => {
+  const workforce = fs.readFileSync(path.join(FRONTEND, "dashboard", "workforce.html"), "utf8");
+  const staffProfile = fs.readFileSync(path.join(FRONTEND, "dashboard", "staff-profile.html"), "utf8");
+
+  assert.match(workforce, /option\.value=row\.code\|\|row\.name\|\|""/);
+  assert.match(workforce, /seed_defaults:"true"/);
+  assert.doesNotMatch(workforce, /name:"pattern_id",label:"Work\/rest cycle",type:"select",required:true/);
+
+  assert.match(staffProfile, /id="sp-shift-pattern-summary"/);
+  assert.match(staffProfile, /id="sp-btn-assign-pattern"/);
+  assert.match(staffProfile, /id="sp-monthly-schedule-rows"/);
+});
+

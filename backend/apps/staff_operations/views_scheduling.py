@@ -53,11 +53,14 @@ class ShiftPatternListCreateView(APIView):
     required_capability = "shift.manage"
 
     def get(self, request):
+        if request.query_params.get("seed_defaults") == "true" and not ShiftPattern.objects.exists():
+            svc.ensure_default_shift_patterns_and_templates()
         queryset = ShiftPattern.objects.all().order_by("department", "name")
         if active := request.query_params.get("active"):
             queryset = queryset.filter(is_active=active.lower() in ("1", "true", "yes"))
         if dept := request.query_params.get("department"):
-            queryset = queryset.filter(Q(department=dept) | Q(department=""))
+            norm_dept = svc._norm_dept(dept)
+            queryset = queryset.filter(Q(department__iexact=dept) | Q(department__iexact=norm_dept) | Q(department=""))
         return _page(self, request, queryset, ShiftPatternSerializer)
 
     def post(self, request):
@@ -124,7 +127,8 @@ class MonthlyScheduleListCreateView(APIView):
         if month := request.query_params.get("month"):
             queryset = queryset.filter(month=month)
         if dept := request.query_params.get("department"):
-            queryset = queryset.filter(department=dept)
+            norm_dept = svc._norm_dept(dept)
+            queryset = queryset.filter(Q(department__iexact=dept) | Q(department__iexact=norm_dept))
         if st := request.query_params.get("status"):
             queryset = queryset.filter(status=st)
         return _page(self, request, queryset, MonthlyScheduleSerializer)
@@ -134,10 +138,13 @@ class MonthlyScheduleListCreateView(APIView):
             raise ValidationError("Only schedule managers can create monthly schedules.")
         year = int(request.data.get("year") or 0)
         month = int(request.data.get("month") or 0)
-        department = str(request.data.get("department") or "").strip()[:120]
+        raw_dept = str(request.data.get("department") or "").strip()[:120]
+        department = svc._norm_dept(raw_dept) if raw_dept else ""
         if not (2000 <= year <= 2100 and 1 <= month <= 12):
             raise ValidationError({"year": "Choose a valid year and month (1-12)."})
-        existing = MonthlySchedule.objects.filter(year=year, month=month, department=department).first()
+        existing = MonthlySchedule.objects.filter(
+            year=year, month=month,
+        ).filter(Q(department=department) | Q(department__iexact=raw_dept)).first()
         if existing is not None:
             return success_response(MonthlyScheduleSerializer(existing).data,
                                     message="Existing monthly schedule returned.", status=status.HTTP_200_OK)
@@ -338,14 +345,22 @@ class MonthlyScheduleExportView(APIView):
 @extend_schema(tags=["Admin · Staff operations"], summary="My published schedule (staff self-view)")
 class MyScheduleView(APIView):
     permission_classes = [HasCapability]
-    required_capability = "attendance.clock"
+    required_capabilities = ("attendance.clock", "shift.manage", "staff.view")
+    require_any_capability = True
 
     def get(self, request):
         year = request.query_params.get("year")
         month = request.query_params.get("month")
+        staff_id = request.query_params.get("staff_id")
+        can_manage = has_capability(request.user, "shift.manage") or has_capability(request.user, "staff.view") or request.user.role == User.Role.ADMIN
+        target_staff_id = int(staff_id) if (staff_id and can_manage and str(staff_id).isdigit()) else request.user.pk
         entries = MonthlyScheduleEntry.objects.select_related("schedule", "template").filter(
-            staff=request.user, schedule__status=MonthlySchedule.Status.PUBLISHED,
+            staff_id=target_staff_id,
         )
+        if not can_manage or not staff_id:
+            entries = entries.filter(schedule__status=MonthlySchedule.Status.PUBLISHED)
+        else:
+            entries = entries.exclude(schedule__status=MonthlySchedule.Status.ARCHIVED)
         if year:
             entries = entries.filter(schedule__year=year)
         if month:

@@ -154,6 +154,8 @@
              the browser. -->
         <div class="panel-body" id="sp-reader-agent"></div>
         <div class="panel-body" id="sp-reader-queue" style="padding-top:0;"></div>
+        <div class="panel-body" id="sp-face-enrollment" style="padding-top:0;"></div>
+        <div class="panel-body" id="sp-face-queue" style="padding-top:0;"></div>
         <div class="panel-body" id="sp-biometrics-summary"></div>
         <div class="panel-body no-pad">
           <div class="table-wrap"><table class="table">
@@ -195,8 +197,20 @@
       </section>
 
       <section class="panel" id="sp-pane-leave_shifts" style="display:none;">
-        <div class="panel-head"><h2>Leave History &amp; Scheduled Shifts</h2></div>
+        <div class="panel-head">
+          <h2>Leave History &amp; Monthly Shift Schedule</h2>
+          <div class="panel-actions">
+            <button class="btn btn-sm btn-outline" type="button" id="sp-btn-assign-pattern" hidden>Assign Shift Pattern</button>
+          </div>
+        </div>
+        <div class="panel-body" id="sp-shift-pattern-summary" style="border-bottom:1px solid var(--color-border);"></div>
         <div class="panel-body no-pad">
+          <div style="padding:0.75rem 1rem 0.25rem;"><strong>Monthly Shift Schedule Roster</strong></div>
+          <div class="table-wrap"><table class="table">
+            <thead><tr><th>Date</th><th>Day</th><th>Day Type</th><th>Shift Template</th><th>Hours</th></tr></thead>
+            <tbody id="sp-monthly-schedule-rows"></tbody>
+          </table></div>
+          <div style="padding:0.75rem 1rem 0.25rem;border-top:1px solid var(--color-border);"><strong>Leave History</strong></div>
           <div class="table-wrap"><table class="table">
             <thead><tr><th>Leave Ref</th><th>Type</th><th>Dates</th><th>Status</th><th>Reason / Review Note</th></tr></thead>
             <tbody id="sp-leave-rows"></tbody>
@@ -264,6 +278,7 @@
 <script src="../js/dashboard.js?v=1.2.0"></script>
 <script src="../js/table-fit.js?v=1.2.0"></script>
 <script src="../js/reader-agent.js?v=1.2.0"></script>
+<script src="../js/face-verification.js?v=1.2.0"></script>
 <script>
 JONE.ui.initChrome();
 var __spAllowed = JONE.dashboard.boot(["admin", "general_manager", "procurement_officer"]);
@@ -460,6 +475,30 @@ document.querySelector("[data-logout]") && document.querySelector("[data-logout]
       }).join("");
     }
 
+    var patSummary = document.getElementById("sp-shift-pattern-summary");
+    var patBtn = document.getElementById("sp-btn-assign-pattern");
+    var patObj = (d.leave_shifts && d.leave_shifts.shift_pattern) || null;
+    if (patBtn) patBtn.hidden = !canManage;
+    if (patSummary) {
+      patSummary.innerHTML = patObj
+        ? '<strong>Assigned Work/Rest Cycle:</strong> ' + JONE.esc(patObj.code + ' · ' + patObj.name) + ' (' + JONE.esc(patObj.work_days + ' days on / ' + patObj.rest_days + ' days off') + ')'
+        : '<span class="muted">Assigned Work/Rest Cycle: Uses department or hotel default schedule pattern.</span>';
+    }
+    var msRows = document.getElementById("sp-monthly-schedule-rows");
+    var msList = (d.leave_shifts && d.leave_shifts.monthly_schedule_entries) || [];
+    if (msRows) {
+      if (!msList.length) {
+        JONE.dashboard.DATA.empty(msRows, "calendar", "No monthly schedule entries yet", "Published monthly roster entries for this employee appear here.", 5);
+      } else {
+        msRows.innerHTML = msList.map(function(entry){
+          var dt = entry.date ? new Date(entry.date + "T00:00:00") : null;
+          var dow = dt && !isNaN(dt.getTime()) ? dt.toLocaleDateString("en-NG", { weekday: "short" }) : "—";
+          var hrs = (entry.start_time && entry.end_time) ? (String(entry.start_time).slice(0,5) + " – " + String(entry.end_time).slice(0,5)) : "—";
+          return '<tr><td>' + JONE.esc(entry.date || "—") + '</td><td>' + JONE.esc(dow) + '</td><td>' + JONE.dashboard.statusPill(entry.day_type || "WORK") + '</td><td>' + JONE.esc(entry.template_code || "—") + '</td><td>' + JONE.esc(hrs) + '</td></tr>';
+        }).join("");
+      }
+    }
+
     var docRows = document.getElementById("sp-document-rows");
     var docList = d.documents || [];
     if (!docList.length) {
@@ -524,6 +563,36 @@ document.querySelector("[data-logout]") && document.querySelector("[data-logout]
     }
     JONE.ui.toast(msg, "success");
     loadFullProfile();
+  }
+
+  var assignPatternBtn = document.getElementById("sp-btn-assign-pattern");
+  if (assignPatternBtn) {
+    assignPatternBtn.addEventListener("click", async function(){
+      try {
+        var res = await window.API.list("shiftPatterns", { active: "true", page_size: 100, seed_defaults: "true" });
+        var list = (res && res.data && (res.data.results || res.data)) || [];
+        var opts = [{ value: "", label: "Use department / hotel default pattern" }].concat(list.map(function(p){
+          return { value: String(p.id), label: p.code + " · " + p.name + " (" + p.work_days + " on / " + p.rest_days + " off)" };
+        }));
+        var curId = (fullData && fullData.leave_shifts && fullData.leave_shifts.shift_pattern && fullData.leave_shifts.shift_pattern.id) ? String(fullData.leave_shifts.shift_pattern.id) : "";
+        await JONE.dashboard.formModal({
+          title: "Assign Work/Rest Shift Pattern",
+          submitText: "Save Pattern",
+          values: { shift_pattern: curId },
+          fields: [
+            { name: "shift_pattern", label: "Shift Pattern", type: "select", options: opts, help: "Overrides the department pattern when generating monthly schedules for this employee." }
+          ],
+          onSubmit: async function(vals){
+            var ep = window.APP_CONFIG.API_ENDPOINTS.staffFullProfile + encodeURIComponent(userId) + "/full-profile/";
+            await window.API.patch(ep, { shift_pattern: vals.shift_pattern ? parseInt(vals.shift_pattern, 10) : null });
+            JONE.ui.toast("Employee shift pattern updated.", "success");
+            loadFullProfile();
+          }
+        });
+      } catch (err) {
+        JONE.ui.toast((err && err.message) || "Could not load shift patterns.", "error");
+      }
+    });
   }
 
   document.getElementById("sp-btn-edit").addEventListener("click", async function(){
@@ -909,6 +978,29 @@ document.querySelector("[data-logout]") && document.querySelector("[data-logout]
       refreshProfileSummary();
     }
   });
+  var faceHost = document.getElementById("sp-face-enrollment");
+  var faceQueueHost = document.getElementById("sp-face-queue");
+  if (window.JONE.faceVerification) {
+    var faceQueueApi = (faceQueueHost && window.JONE.faceVerification.mountQueue)
+      ? window.JONE.faceVerification.mountQueue(faceQueueHost, {
+          staffId: staffId(),
+          onChanged: function () {
+            if (facePanelApi && facePanelApi.refresh) facePanelApi.refresh();
+            refreshProfileSummary();
+          }
+        })
+      : null;
+    var facePanelApi = (faceHost && window.JONE.faceVerification.mountEnrollmentPanel)
+      ? window.JONE.faceVerification.mountEnrollmentPanel(faceHost, {
+          staffId: staffId,
+          allowRevoke: true,
+          onChanged: function () {
+            if (faceQueueApi && faceQueueApi.refresh) faceQueueApi.refresh();
+            refreshProfileSummary();
+          }
+        })
+      : null;
+  }
 })();
 </script>
 </body>

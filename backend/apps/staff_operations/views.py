@@ -660,11 +660,11 @@ class AttendanceClockView(APIView):
         from .services import attendance_alternatives_service as _alt
 
         _settings = AttendanceSettings.get_settings()
-        _self_allowed = bool(_settings.enable_self_attendance)
+        probe = request.data.get("face_probe")
+        _self_allowed = bool(_settings.enable_self_attendance or (_settings.enable_face and probe is not None))
         if not _self_allowed:
             _assert_reception_workstation(request)
         serializer = AttendanceClockSerializer(data=request.data); serializer.is_valid(raise_exception=True); data = serializer.validated_data
-        probe = request.data.get("face_probe")
         fingerprint_probe = request.data.get("fingerprint_probe")
         manual_reason = str(request.data.get("manual_override_reason") or "")
         # GPS evidence (optional; enforced only when the admin turns on
@@ -1268,6 +1268,15 @@ class StaffComprehensiveProfileView(APIView):
             "leave_shifts": {
                 "leave_requests": leave_requests,
                 "shifts": recent_shifts,
+                "shift_pattern": {
+                    "id": profile.shift_pattern.pk,
+                    "code": profile.shift_pattern.code,
+                    "name": profile.shift_pattern.name,
+                    "mode": profile.shift_pattern.mode,
+                    "work_days": profile.shift_pattern.work_days,
+                    "rest_days": profile.shift_pattern.rest_days,
+                } if (profile and getattr(profile, "shift_pattern", None)) else None,
+                "monthly_schedule_entries": self._monthly_schedule_entries(staff, request.user),
             },
             "documents": documents,
             "account_permissions": {
@@ -1287,6 +1296,18 @@ class StaffComprehensiveProfileView(APIView):
             },
             "activity_audit": audit_items,
         })
+
+    def _monthly_schedule_entries(self, staff: User, viewer: User) -> list[dict]:
+        from .models import MonthlySchedule, MonthlyScheduleEntry
+        from .serializers import MonthlyScheduleEntrySerializer
+
+        can_manage = has_capability(viewer, "shift.manage") or viewer.role == User.Role.ADMIN
+        qs = MonthlyScheduleEntry.objects.select_related("schedule", "template").filter(staff=staff)
+        if not can_manage:
+            qs = qs.filter(schedule__status=MonthlySchedule.Status.PUBLISHED)
+        else:
+            qs = qs.exclude(schedule__status=MonthlySchedule.Status.ARCHIVED)
+        return MonthlyScheduleEntrySerializer(qs.order_by("-date")[:62], many=True).data
 
     def patch(self, request, user_id: int):
         if not has_capability(request.user, "staff.profile.manage") and request.user.role != User.Role.ADMIN:

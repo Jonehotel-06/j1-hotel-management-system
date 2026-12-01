@@ -195,3 +195,88 @@ test("Start reader agent ends in the exact SDK problem when the reader is not re
   assert.match(app.badgeText(), /Agent running — reader not ready/);
   assert.match(app.text(), /not found/);
 });
+
+test("mobile browsers show honest desktop-USB guidance, disable USB actions, and never launch jone-reader:", async () => {
+  const context = makeContext({ hostname: "jonehotels.com", pathname: "/dashboard/workforce.html" });
+  context.navigator = {
+    onLine: true,
+    userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
+    platform: "Linux armv81",
+  };
+  context.JONE = { ui: { toast() {} } };
+  if (typeof context.addEventListener !== "function") context.addEventListener = () => {};
+  const calls = [];
+  context.API = {
+    getWorkstationReference: () => "WS-FD-1",
+    get: async (route) => { calls.push({ method: "GET", route }); return { data: [] }; },
+    post: async (route, body) => { calls.push({ method: "POST", route, body }); return { data: {} }; },
+  };
+  loadScript(context, "js/reader-agent.js");
+  const host = makeElement("div");
+  host.replaceChildren = function replaceChildren() { this.children.length = 0; };
+  const panel = context.JONE.readerAgent.mount(host, { actions: ["CLOCK_IN", "CLOCK_OUT"] });
+  await flush();
+
+  assert.equal(host.getAttribute("data-client-platform"), "mobile");
+  assert.equal(host.getAttribute("data-state"), "mobile_unsupported");
+  const badgeText = (host.children[0] && host.children[0].children[0] && host.children[0].children[0].textContent) || "";
+  const text = [badgeText].concat(host.children.map((c) => c.textContent)).join(" ");
+  assert.match(text, /Desktop USB workstation required/);
+  assert.doesNotMatch(text, /Reader agent not running/i);
+
+  const actionBtns = host.children
+    .flatMap((c) => c.children || [])
+    .filter((c) => c.getAttribute && c.getAttribute("data-reader-action"));
+  assert.equal(actionBtns.length, 2);
+  for (const btn of actionBtns) {
+    assert.equal(btn.disabled, true, "USB reader action buttons must be disabled on mobile");
+  }
+
+  const res = await panel.startAction("CLOCK_IN");
+  assert.equal(res, null);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0, "mobile must not create reader sessions");
+  const handoffs = context.document._created.filter((n) => /^jone-reader:/.test(n.href || n.src || ""));
+  assert.equal(handoffs.length, 0, "mobile must never launch Windows jone-reader: URI");
+});
+
+test("cold-start polling never displays 'Waiting for fingerprint' while agent is still stopped", async () => {
+  const app = boot({
+    get: (route) => {
+      if (route.includes("/sessions/")) {
+        return { data: { status: "PENDING" } };
+      }
+      return {
+        data: [{
+          reference: "RAG-1",
+          online: false,
+          agent_running: false,
+          reader_ready: false,
+          sdk_available: false,
+          device_status: "sdk_unavailable",
+        }],
+      };
+    },
+    post: () => ({
+      data: {
+        session_token: "T-STOPPED",
+        agent_reference: "RAG-1",
+        agent_online: false,
+        launch_uri: "jone-reader:capture?session=T-STOPPED&api=https://api.test&action=CLOCK_IN",
+      },
+    }),
+  });
+  await flush();
+  await app.actionButton("CLOCK_IN").click();
+  await flush();
+  await app.tick();
+  assert.equal(app.state(), "initializing");
+  assert.match(app.badgeText(), /Starting reader agent/);
+  assert.doesNotMatch(app.badgeText(), /Waiting for fingerprint/i);
+});
+
+test("online agent with reader_ready=false disables scan buttons until hardware is ready", async () => {
+  const app = boot({ get: () => AGENT_RUNNING_NOT_READY });
+  await flush();
+  const btn = app.actionButton("CLOCK_IN");
+  assert.equal(btn.disabled, true, "scan button must be disabled when online agent reports reader_ready=false");
+});

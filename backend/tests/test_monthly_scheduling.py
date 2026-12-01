@@ -217,3 +217,31 @@ class MonthlySchedulingTests(BaseAPITestCase):
         schedule = self._schedule()
         with self.assertRaises(DjangoValidationError):
             generate_monthly_schedule(schedule=schedule, actor=self.manager, pattern_id=999999)
+
+    def test_department_display_name_is_normalized_and_auto_seeds_defaults(self):
+        """Creating a schedule with a display department name ('Housekeeping') matches HOUSEKEEPING staff."""
+        self.auth(self.manager)
+        today = hotel_today()
+        resp = self.client.post("/api/admin/staff-operations/monthly-schedules/", {
+            "year": today.year, "month": today.month, "department": "Housekeeping",
+        }, format="json")
+        self.assertIn(resp.status_code, (200, 201), resp.content)
+        reference = resp.data["data"]["reference"]
+        self.assertEqual(resp.data["data"]["department"], "HOUSEKEEPING")
+
+        # Even if all shift patterns are deleted first, generate_monthly_schedule auto-seeds defaults
+        ShiftPattern.objects.all().delete()
+        gen_resp = self.client.post(f"/api/admin/staff-operations/monthly-schedules/{reference}/generate/", {}, format="json")
+        self.assertEqual(gen_resp.status_code, 200, gen_resp.content)
+        self.assertGreater(gen_resp.data["data"]["created"], 0)
+
+        pub_resp = self.client.post(f"/api/admin/staff-operations/monthly-schedules/{reference}/publish/", {}, format="json")
+        self.assertEqual(pub_resp.status_code, 200, pub_resp.content)
+        self.assertEqual(pub_resp.data["data"]["conflicts"], [])
+
+        # Worker can view their published schedule via my-schedule
+        self.auth(self.worker)
+        my_resp = self.client.get("/api/admin/staff-operations/my-schedule/", {"year": today.year, "month": today.month})
+        self.assertEqual(my_resp.status_code, 200, my_resp.content)
+        self.assertGreater(len(my_resp.data["data"]), 0)
+

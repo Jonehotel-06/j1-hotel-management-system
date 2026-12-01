@@ -156,6 +156,10 @@
       badge: "No internet connection",
       detail: "This computer cannot reach the J-ONE server, so a fingerprint cannot be verified. Attendance is never recorded offline."
     },
+    mobile_unsupported: {
+      badge: "Desktop USB workstation required",
+      detail: "The DigitalPersona U.are.U 4500 USB fingerprint scanner runs on the Windows front-desk workstation, not on Android or iPhone/iPad browsers. On mobile, use Facial Verification, Self-GPS Attendance, or your 6-digit Workstation Attendance Code."
+    },
     setup_forbidden: {
       badge: "Reader setup needs a manager",
       detail: "This computer's reader has not been set up yet, and this account cannot set it up. An administrator, general manager or attendance manager must press “Set up fingerprint reader on this computer” on this computer once."
@@ -209,6 +213,40 @@
 
   function api() {
     return window.API || null;
+  }
+
+  function detectClientPlatform() {
+    var nav = window.navigator || {};
+    var ua = String(nav.userAgent || "");
+    var uaPlatform = String((nav.userAgentData && nav.userAgentData.platform) || nav.platform || "");
+    var uaMobile = !!(nav.userAgentData && nav.userAgentData.mobile);
+    var isAndroid = /Android/i.test(ua) || /Android/i.test(uaPlatform);
+    var isIOS = /iPhone|iPad|iPod/i.test(ua) ||
+      (/MacIntel/i.test(uaPlatform) && Number(nav.maxTouchPoints || 0) > 1);
+    var isMobile = uaMobile || isAndroid || isIOS || /Windows Phone|Mobile/i.test(ua);
+    var isWindows = !isMobile && (/Win/i.test(uaPlatform) || /Windows NT/i.test(ua));
+    var label = isAndroid ? "Android mobile" : isIOS ? "iOS / iPadOS" : isMobile ? "Mobile browser" : isWindows ? "Windows desktop" : "Desktop browser";
+    return {
+      isMobile: isMobile,
+      isAndroid: isAndroid,
+      isIOS: isIOS,
+      isWindows: isWindows,
+      supportsWindowsAgent: !isMobile,
+      label: label
+    };
+  }
+
+  async function canUsePlatformWebAuthn() {
+    try {
+      var pk = window.PublicKeyCredential;
+      if (!pk || !window.navigator || !window.navigator.credentials) return false;
+      if (typeof pk.isUserVerifyingPlatformAuthenticatorAvailable === "function") {
+        return !!(await pk.isUserVerifyingPlatformAuthenticatorAvailable());
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
   }
 
   /* --------------------------------------------------------------------------
@@ -274,7 +312,10 @@
       host.setAttribute("data-jone-reader-agent-host", "explicit");
     }
 
-    var badge = el("span", "badge badge-muted", "Checking reader…");
+    var platform = detectClientPlatform();
+    host.setAttribute("data-client-platform", platform.isMobile ? "mobile" : "desktop");
+
+    var badge = el("span", "badge badge-muted", platform.isMobile ? "Mobile device detected" : "Checking reader…");
     var title = el("strong", "reader-agent-title", "Fingerprint reader");
     title.style.marginLeft = "0.5rem";
     var head = el("div", "reader-agent-head");
@@ -318,6 +359,17 @@
     var revokeButton = el("button", "btn btn-sm btn-outline", "Remove offline reader agent");
     revokeButton.type = "button";
     revokeButton.hidden = true;
+    var recheckButton = el("button", "btn btn-sm btn-ghost", "Re-check reader");
+    recheckButton.type = "button";
+    recheckButton.hidden = platform.isMobile;
+    var mobileAltsBox = null;
+    if (platform.isMobile) {
+      mobileAltsBox = el("div", "reader-agent-mobile-alts");
+      mobileAltsBox.style.display = "flex";
+      mobileAltsBox.style.flexWrap = "wrap";
+      mobileAltsBox.style.gap = "0.45rem";
+      mobileAltsBox.style.marginTop = "0.6rem";
+    }
 
     var fingerSelect = null;
     if (allowEnroll && !options.fingerPosition) {
@@ -348,6 +400,10 @@
     host.appendChild(startButton);
     host.appendChild(rekeyButton);
     host.appendChild(revokeButton);
+    host.appendChild(recheckButton);
+    if (mobileAltsBox) {
+      host.appendChild(mobileAltsBox);
+    }
 
     function say(state, override) {
       var text = STATE_TEXT[state] || STATE_TEXT.not_connected;
@@ -385,6 +441,12 @@
 
     function renderChips(live, captureState) {
       while (chips.firstChild) chips.removeChild(chips.firstChild);
+      if (platform.isMobile) {
+        chips.appendChild(chip("Device", platform.label, "badge-info"));
+        chips.appendChild(chip("USB Scanner", "Windows PC only", "badge-muted"));
+        chips.appendChild(chip("Mobile alternatives", "Face · GPS · 6-digit code", "badge-success"));
+        return;
+      }
       if (!live) {
         chips.appendChild(chip("Agent", "not set up", "badge-muted"));
         return;
@@ -404,17 +466,47 @@
       }
     }
 
+    function actionButtons() {
+      if (actions && actions.children && actions.children.length) {
+        return Array.prototype.filter.call(actions.children, function (node) {
+          return node && node.tagName === "BUTTON";
+        });
+      }
+      return Array.prototype.slice.call(actions.querySelectorAll("button"));
+    }
+
+    function syncActionAvailability() {
+      var canScan = !busy && !platform.isMobile;
+      if (canScan && currentAgent !== null) {
+        var running = !!(currentAgent.agent_running || currentAgent.online);
+        if (running && !agentReaderReady(currentAgent)) {
+          /* Agent is online, so we have live hardware telemetry: disable scan
+             buttons when the USB reader/SDK/driver is explicitly not ready. */
+          canScan = false;
+        }
+      }
+      actionButtons().forEach(function (button) {
+        button.disabled = !canScan;
+        button.setAttribute("aria-busy", busy ? "true" : "false");
+        if (platform.isMobile) {
+          button.title = "USB fingerprint scanning requires the Windows front-desk workstation.";
+        } else if (!canScan && !busy) {
+          button.title = "Resolve the fingerprint reader status above before scanning.";
+        } else {
+          button.removeAttribute("title");
+        }
+      });
+      if (fingerSelect) fingerSelect.disabled = !canScan;
+    }
+
     function setDisabled(disabled) {
       busy = disabled;
-      Array.prototype.forEach.call(actions.querySelectorAll("button"), function (button) {
-        button.disabled = disabled;
-        button.setAttribute("aria-busy", disabled ? "true" : "false");
-      });
-      setupButton.disabled = disabled;
-      startButton.disabled = disabled;
-      rekeyButton.disabled = disabled;
-      revokeButton.disabled = disabled;
-      if (fingerSelect) fingerSelect.disabled = disabled;
+      syncActionAvailability();
+      setupButton.disabled = disabled || platform.isMobile;
+      startButton.disabled = disabled || platform.isMobile;
+      rekeyButton.disabled = disabled || platform.isMobile;
+      revokeButton.disabled = disabled || platform.isMobile;
+      recheckButton.disabled = disabled || platform.isMobile;
     }
 
     function preferredWorkstationRef() {
@@ -455,6 +547,18 @@
 
     /* ---------------------------------------------------------- agent status */
     function renderAgentState(live) {
+      if (platform.isMobile) {
+        currentAgent = live || null;
+        say("mobile_unsupported");
+        renderChips(live);
+        setupButton.hidden = true;
+        startButton.hidden = true;
+        rekeyButton.hidden = true;
+        revokeButton.hidden = true;
+        recheckButton.hidden = true;
+        syncActionAvailability();
+        return live;
+      }
       currentAgent = live || null;
       if (!live) {
         say("not_provisioned");
@@ -462,6 +566,7 @@
         renderSetupAffordance();
         startButton.hidden = true;
         revokeButton.hidden = true;
+        syncActionAvailability();
         return null;
       }
       var running = !!(live.agent_running || live.online);
@@ -471,6 +576,7 @@
         renderSetupAffordance();
         startButton.hidden = false;
         revokeButton.hidden = !(setupStatus && setupStatus.can_provision && live.reference);
+        syncActionAvailability();
         return live;
       }
       startButton.hidden = true;
@@ -502,11 +608,16 @@
       } else {
         say("not_connected", { badge: STATE_TEXT.not_connected.badge, detail: live.detail || STATE_TEXT.not_connected.detail });
       }
+      syncActionAvailability();
       return live;
     }
 
     async function refreshAgent(opts) {
       opts = opts || {};
+      if (platform.isMobile) {
+        if (!opts.silent) renderAgentState(null);
+        return null;
+      }
       var client = api();
       if (!client) return null;
       try {
@@ -529,6 +640,7 @@
        exactly (missing capability, role, department, why), so the panel can say
        who has to press the button instead of repeating a refusal. */
     async function refreshSetupStatus() {
+      if (platform.isMobile) return null;
       var client = api();
       if (!client || !client.get) return null;
       try {
@@ -545,7 +657,7 @@
     }
 
     function renderSetupAffordance() {
-      if (!allowSetup) {
+      if (!allowSetup || platform.isMobile) {
         setupButton.hidden = true;
         rekeyButton.hidden = true;
         revokeButton.hidden = true;
@@ -590,7 +702,7 @@
     }
 
     /* ------------------------------------------------------------- polling */
-    function pendingProgressView(progress, action) {
+    function pendingProgressView(progress, action, agentRunning) {
       var state = String((progress && progress.state) || "").toLowerCase();
       var detail = (progress && progress.detail) || "";
       var step = progress && progress.step ? Number(progress.step) : 0;
@@ -598,6 +710,16 @@
       var prefix = (action === "ENROLL" && step && total) ? ("Scan " + step + " of " + total + ": ") : "";
       if (state && STATE_TEXT[state]) {
         return { state: state, badge: STATE_TEXT[state].badge, detail: prefix + (detail || STATE_TEXT[state].detail) };
+      }
+      /* Never claim "Waiting for fingerprint" before the local reader agent has
+         actually come online or reported capture progress — otherwise the badge
+         contradicts AGENT: STOPPED / READY: NO chips during cold start. */
+      if (!agentRunning) {
+        return {
+          state: "initializing",
+          badge: "Starting reader agent",
+          detail: "Waiting for the Windows reader agent on this workstation to connect and open the DigitalPersona 4500 scanner…"
+        };
       }
       if (action === "ENROLL") {
         return {
@@ -613,9 +735,16 @@
       var deadline = startedAt + 150000; /* the API session itself expires in 120 s */
       var ticks = 0;
       var startupCheckTick = wasOnline === false ? 10 : 6;
+      var knownOnline = !!wasOnline;
       pollTimer = window.setInterval(async function () {
         if (!client) return;
         ticks += 1;
+        if (!knownOnline && ticks % 2 === 0 && ticks < startupCheckTick) {
+          var earlyAgent = await refreshAgent({ silent: true });
+          if (earlyAgent && (earlyAgent.agent_running || earlyAgent.online)) {
+            knownOnline = true;
+          }
+        }
         if (ticks === startupCheckTick) {
           var agent = await refreshAgent({ silent: true });
           if (!agent || !(agent.agent_running || agent.online)) {
@@ -629,6 +758,7 @@
             });
             return;
           }
+          knownOnline = true;
           var agentStatus = String(agent.device_status || "").toLowerCase();
           if (agent.reader_ready === false && agentStatus !== "initializing" && agentStatus !== "busy") {
             stopPolling();
@@ -649,10 +779,17 @@
           var status = String(data.status || "").toUpperCase();
           if (status === "PENDING") {
             /* Render the agent's signed capture phase when it exists. Never
-               invent "Reading fingerprint" from elapsed ticks: a pending
-               session with no progress is still waiting for the reader. */
+               invent "Reading fingerprint" from elapsed ticks, and never show
+               "Waiting for fingerprint" while the agent is still stopped. */
             var progress = (data.result && data.result.progress) || null;
-            var view = pendingProgressView(progress, action);
+            if (progress && progress.state) {
+              knownOnline = true;
+              if (currentAgent && !(currentAgent.agent_running || currentAgent.online)) {
+                refreshAgent({ silent: true });
+              }
+            }
+            var agentIsLive = knownOnline || !!(currentAgent && (currentAgent.agent_running || currentAgent.online));
+            var view = pendingProgressView(progress, action, agentIsLive);
             say(view.state, { badge: view.badge, detail: view.detail });
             renderChips(currentAgent, progress ? progress.state : (currentAgent && currentAgent.capture_state));
             if (ticks % 10 === 0) refreshAgent({ silent: true });
@@ -726,6 +863,10 @@
     /* -------------------------------------------------------------- actions */
     async function startAction(action) {
       if (busy) return null;
+      if (platform.isMobile) {
+        renderAgentState(null);
+        return null;
+      }
       var client = api();
       if (!client) {
         say("backend_unavailable", { badge: "Page not ready", detail: "The API client did not load on this page." });
@@ -779,6 +920,10 @@
 
     async function enroll(staffId, fingerPosition) {
       if (busy || !staffId) return null;
+      if (platform.isMobile) {
+        renderAgentState(null);
+        return null;
+      }
       var client = api();
       if (!client) return null;
       var chosenFinger = fingerPosition || (fingerSelect && fingerSelect.value) || "RIGHT_INDEX";
@@ -810,10 +955,17 @@
         }
         launch(uri);
         startedAt = Date.now();
-        say("waiting_finger", {
-          badge: "Enrolling fingerprint",
-          detail: "Place the same finger flat on the sensor four times when prompted, lifting briefly between touches. The enrolment then waits for a supervisor's approval."
-        });
+        if (!data.agent_online) {
+          say("initializing", {
+            badge: "Starting reader agent",
+            detail: "Windows is starting the fingerprint reader agent for enrolment…"
+          });
+        } else {
+          say("waiting_finger", {
+            badge: "Enrolling fingerprint",
+            detail: "Place the same finger flat on the sensor four times when prompted, lifting briefly between touches. The enrolment then waits for a supervisor's approval."
+          });
+        }
         poll(data.session_token, "ENROLL", !!data.agent_online);
         return data;
       } catch (err) {
@@ -983,6 +1135,12 @@
     setupButton.addEventListener("click", function () { provision(); });
     startButton.addEventListener("click", startAgent);
     revokeButton.addEventListener("click", revokeOfflineAgent);
+    recheckButton.addEventListener("click", function () {
+      if (busy || platform.isMobile) return;
+      say("initializing", { badge: "Checking reader…", detail: "Refreshing fingerprint reader status…" });
+      refreshSetupStatus();
+      refreshAgent();
+    });
     rekeyButton.addEventListener("click", function () {
       var proceed = true;
       if (JONE.ui && typeof JONE.ui.confirm === "function") {
@@ -997,11 +1155,49 @@
       if (proceed) provision({ rotate: true });
     });
 
+    function mountMobileAlternatives() {
+      if (!mobileAltsBox) return;
+      var gotoAttendanceBtn = el("button", "btn btn-sm btn-accent", "Open Mobile Attendance (Face / GPS / Code)");
+      gotoAttendanceBtn.type = "button";
+      gotoAttendanceBtn.setAttribute("data-mobile-alt", "attendance");
+      gotoAttendanceBtn.addEventListener("click", function () {
+        var attTab = doc.querySelector('[data-wf-tab="attendance"]');
+        if (attTab && typeof attTab.click === "function") {
+          attTab.click();
+          var faceSection = doc.getElementById("wf-face-card") || doc.getElementById("wf-gps-card");
+          if (faceSection && typeof faceSection.scrollIntoView === "function") {
+            faceSection.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+          return;
+        }
+        window.location.href = "workforce.html";
+      });
+      mobileAltsBox.appendChild(gotoAttendanceBtn);
+
+      canUsePlatformWebAuthn().then(function (supported) {
+        if (!supported) return;
+        var bioNote = el(
+          "span",
+          "caption muted",
+          "Device biometric unlock (Passkey/WebAuthn) detected on this phone — note: phone unlock verifies your device screen lock only and does not replace the hotel's centralized DigitalPersona 4500 fingerprint template. Use Facial Verification or Self-GPS Attendance for mobile clock-in."
+        );
+        bioNote.style.display = "block";
+        bioNote.style.width = "100%";
+        mobileAltsBox.appendChild(bioNote);
+      });
+    }
+
     host.setAttribute("data-jone-reader-agent-version", VERSION);
     host.setAttribute("data-jone-reader-agent-repair", REPAIR_STAMP);
-    say("initializing");
-    refreshAgent();
-    refreshSetupStatus();
+    if (platform.isMobile) {
+      syncActionAvailability();
+      mountMobileAlternatives();
+      renderAgentState(null);
+    } else {
+      say("initializing");
+      refreshAgent();
+      refreshSetupStatus();
+    }
 
     window.addEventListener("online", function () { refreshAgent(); });
 
@@ -1010,6 +1206,7 @@
       startAction: startAction,
       enroll: enroll,
       provision: provision,
+      platform: platform,
       isBusy: function () { return busy; },
       host: host
     };
@@ -1203,6 +1400,7 @@
   window.JONE.readerAgent = {
     VERSION: VERSION,
     FINGER_POSITIONS: FINGER_POSITIONS,
+    detectClientPlatform: detectClientPlatform,
     terminal: terminal,
     mount: mount,
     mountQueue: mountQueue,

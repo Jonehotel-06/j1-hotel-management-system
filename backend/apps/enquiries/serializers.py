@@ -1,6 +1,11 @@
 # apps/enquiries/serializers.py
+import json
+import logging
 import re
+from decimal import Decimal
 
+from django.core.exceptions import ObjectDoesNotExist
+from django.db import DatabaseError
 from django.db.models import Sum
 from rest_framework import serializers
 from drf_spectacular.types import OpenApiTypes
@@ -8,9 +13,12 @@ from drf_spectacular.utils import extend_schema_field
 
 from apps.core.utils import money
 from apps.payments.models import Refund
+from apps.payments.schema_compat import refunds_for_enquiry, safe_refund_queryset
 
 from .models import Enquiry
 from .services import CANCELLATION_SUBJECT, is_cancellation_subject
+
+logger = logging.getLogger("apps")
 
 _TAG_RE = re.compile(r"<[^>]*>")
 _REF_RE = re.compile(r"^[A-Za-z0-9._:/#\-]{2,80}$")
@@ -131,7 +139,8 @@ class EnquiryAdminSerializer(serializers.ModelSerializer):
     refund_detail = serializers.SerializerMethodField()
     cancellation_policy = serializers.SerializerMethodField()
     actions = serializers.SerializerMethodField()
-    processed_by_email = serializers.CharField(source="processed_by.email", read_only=True, allow_null=True)
+    processed_by_email = serializers.SerializerMethodField()
+    metadata = serializers.SerializerMethodField()
 
     class Meta:
         model = Enquiry
@@ -162,25 +171,58 @@ class EnquiryAdminSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Unknown status.")
         return value
 
+    def get_processed_by_email(self, obj) -> str | None:
+        if not getattr(obj, "processed_by_id", None):
+            return None
+        try:
+            return obj.processed_by.email if obj.processed_by else None
+        except ObjectDoesNotExist:
+            return None
+
+    def get_metadata(self, obj) -> dict[str, object]:
+        raw = getattr(obj, "metadata", None)
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+                return parsed if isinstance(parsed, dict) else {}
+            except (ValueError, TypeError):
+                return {}
+        return {}
+
     def _booking(self, obj):
-        return obj.related_booking
+        if not getattr(obj, "related_booking_id", None):
+            return None
+        try:
+            return obj.related_booking
+        except ObjectDoesNotExist:
+            return None
 
     @extend_schema_field(OpenApiTypes.OBJECT)
     def get_related_booking_detail(self, obj) -> dict[str, object] | None:
         b = self._booking(obj)
         if not b:
             return None
+        try:
+            guest = b.guest if getattr(b, "guest_id", None) else None
+        except ObjectDoesNotExist:
+            guest = None
+        try:
+            room_type = b.room_type if getattr(b, "room_type_id", None) else None
+        except ObjectDoesNotExist:
+            room_type = None
         return {
             "id": b.pk,
             "booking_reference": b.booking_reference,
             "status": b.status,
             "payment_status": b.payment_status,
-            "guest_name": b.guest.full_name,
-            "guest_email": b.guest.email,
-            "guest_phone": b.guest.phone,
-            "room_type_name": b.room_type.name,
-            "check_in": b.check_in.isoformat(),
-            "check_out": b.check_out.isoformat(),
+            "guest_name": guest.full_name if guest else (obj.name or "—"),
+            "guest_email": guest.email if guest else (obj.email or ""),
+            "guest_phone": guest.phone if guest else (obj.phone or ""),
+            "room_type_name": room_type.name if room_type else "—",
+            "check_in": b.check_in.isoformat() if b.check_in else None,
+            "check_out": b.check_out.isoformat() if b.check_out else None,
             "nights": b.nights,
             "total_amount": money(b.total_amount),
             "amount_paid": money(b.amount_paid),
@@ -192,11 +234,29 @@ class EnquiryAdminSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(OpenApiTypes.OBJECT)
     def get_related_payment_detail(self, obj) -> dict[str, object] | None:
-        p = obj.related_payment
+        if not getattr(obj, "related_payment_id", None):
+            return None
+        try:
+            p = obj.related_payment
+        except ObjectDoesNotExist:
+            return None
         if not p:
             return None
-        processed = p.refunds.filter(status=Refund.Status.PROCESSED).aggregate(total=Sum("amount"))["total"] or 0
-        remaining = p.amount - processed
+        prefetched_total = getattr(obj, "_prefetched_payment_refunded_total", None)
+        if prefetched_total is not None:
+            processed = prefetched_total
+        else:
+            try:
+                processed = (
+                    safe_refund_queryset(select_related_fields=())
+                    .filter(payment_id=p.pk, status=Refund.Status.PROCESSED)
+                    .aggregate(total=Sum("amount"))["total"]
+                    or Decimal("0.00")
+                )
+            except DatabaseError as exc:
+                logger.warning("Could not aggregate processed refunds for payment #%s (%s)", p.pk, exc)
+                processed = Decimal("0.00")
+        remaining = Decimal(p.amount or 0) - Decimal(processed or 0)
         return {
             "id": p.pk,
             "reference": p.reference,
@@ -215,9 +275,14 @@ class EnquiryAdminSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(OpenApiTypes.OBJECT)
     def get_refund_detail(self, obj) -> dict[str, object] | None:
-        latest = obj.refunds.select_related("payment", "booking", "requested_by").order_by("-created_at").first()
+        refunds = refunds_for_enquiry(obj)
+        latest = refunds[0] if refunds else None
         if not latest:
             return None
+        try:
+            requested_by_email = latest.requested_by.email if latest.requested_by_id and latest.requested_by else None
+        except ObjectDoesNotExist:
+            requested_by_email = None
         return {
             "id": latest.pk,
             "amount": money(latest.amount),
@@ -227,7 +292,7 @@ class EnquiryAdminSerializer(serializers.ModelSerializer):
             "paystack_transaction_id": latest.paystack_transaction_id,
             "paystack_refund_reference": latest.paystack_refund_reference,
             "paystack_refund_id": latest.paystack_refund_id,
-            "requested_by": latest.requested_by.email if latest.requested_by_id else None,
+            "requested_by": requested_by_email,
             "requested_at": latest.requested_at.isoformat() if latest.requested_at else None,
             "processed_at": latest.processed_at.isoformat() if latest.processed_at else None,
             "failed_at": latest.failed_at.isoformat() if latest.failed_at else None,
@@ -236,20 +301,25 @@ class EnquiryAdminSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(OpenApiTypes.OBJECT)
     def get_cancellation_policy(self, obj) -> dict[str, object] | None:
-        if obj.enquiry_type != Enquiry.EnquiryType.CANCELLATION or not obj.related_booking_id:
+        b = self._booking(obj)
+        if obj.enquiry_type != Enquiry.EnquiryType.CANCELLATION or not b:
             return None
         from apps.bookings.services.booking_service import calculate_cancellation_policy
 
-        p = calculate_cancellation_policy(obj.related_booking)
-        return {
-            "cancellation_deadline": p["deadline"].isoformat(),
-            "within_free_cancellation_window": p["within_free_cancellation_window"],
-            "cancellation_fee_percent": money(p["fee_percent"]),
-            "cancellation_fee": money(p["cancellation_fee"]),
-            "refund_amount": money(p["refund_amount"]),
-            "amount_paid": money(p["amount_paid"]),
-            "currency": obj.related_booking.currency,
-        }
+        try:
+            p = calculate_cancellation_policy(b)
+            return {
+                "cancellation_deadline": p["deadline"].isoformat(),
+                "within_free_cancellation_window": p["within_free_cancellation_window"],
+                "cancellation_fee_percent": money(p["fee_percent"]),
+                "cancellation_fee": money(p["cancellation_fee"]),
+                "refund_amount": money(p["refund_amount"]),
+                "amount_paid": money(p["amount_paid"]),
+                "currency": b.currency,
+            }
+        except Exception as exc:
+            logger.warning("Could not compute cancellation policy for enquiry #%s (%s)", obj.pk, exc)
+            return None
 
     def get_actions(self, obj) -> list[str]:
         if obj.enquiry_type != Enquiry.EnquiryType.CANCELLATION:
@@ -295,7 +365,12 @@ class PublicCancellationStatusSerializer(serializers.ModelSerializer):
         return obj.get_cancellation_status_display()
 
     def get_booking_status(self, obj) -> str | None:
-        return obj.related_booking.status if obj.related_booking_id else None
+        if not getattr(obj, "related_booking_id", None):
+            return None
+        try:
+            return obj.related_booking.status if obj.related_booking else None
+        except ObjectDoesNotExist:
+            return None
 
     def get_refund_amount(self, obj) -> str:
         if obj.refund_status in (
@@ -315,8 +390,12 @@ class PublicCancellationStatusSerializer(serializers.ModelSerializer):
         return ""
 
     def get_payment_provider_reference(self, obj) -> str:
-        if obj.related_payment and obj.related_payment.provider == "PAYSTACK":
-            return obj.related_payment.reference
+        if getattr(obj, "related_payment_id", None):
+            try:
+                if obj.related_payment and obj.related_payment.provider == "PAYSTACK":
+                    return obj.related_payment.reference
+            except ObjectDoesNotExist:
+                pass
         return obj.payment_reference or ""
 
     def get_message(self, obj) -> str:

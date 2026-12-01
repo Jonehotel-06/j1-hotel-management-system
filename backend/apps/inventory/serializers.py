@@ -2,6 +2,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 import re
 
+from django.db import models
 from rest_framework import serializers
 
 from apps.pos.models import MenuItem
@@ -203,6 +204,9 @@ class StockItemSerializer(serializers.ModelSerializer):
         source="direct_sale_location.code", read_only=True, allow_null=True
     )
     direct_sale_configured = serializers.BooleanField(source="is_direct_sale_configured", read_only=True)
+    quantity_on_hand = serializers.SerializerMethodField()
+    needs_reorder = serializers.SerializerMethodField()
+    stock_state = serializers.SerializerMethodField()
 
     class Meta:
         model = StockItem
@@ -211,6 +215,7 @@ class StockItemSerializer(serializers.ModelSerializer):
             "stock_consumption_mode", "stock_consumption_mode_label",
             "base_unit_label", "pack_conversion_available", "units_per_pack",
             "pack_price", "pack_cost", "reorder_level", "standard_cost", "currency",
+            "quantity_on_hand", "needs_reorder", "stock_state",
             "preferred_supplier", "preferred_supplier_name", "is_active", "notes",
             "direct_sale_menu_item", "direct_sale_menu_item_name", "direct_sale_menu_item_sku",
             "direct_sale_quantity", "direct_sale_location", "direct_sale_location_code", "direct_sale_configured",
@@ -219,9 +224,40 @@ class StockItemSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id", "pack_cost", "item_type_label", "stock_consumption_mode_label",
             "base_unit_label", "pack_conversion_available",
+            "quantity_on_hand", "needs_reorder", "stock_state",
             "direct_sale_menu_item_name", "direct_sale_menu_item_sku",
             "direct_sale_location_code", "direct_sale_configured", "created_at", "updated_at",
         ]
+
+    def _item_total_on_hand(self, obj) -> Decimal:
+        annotated = getattr(obj, "total_on_hand", None)
+        if annotated is not None:
+            return Decimal(str(annotated)).quantize(Decimal("0.0001"))
+        total = obj.balances.aggregate(s=models.Sum("quantity_on_hand"))["s"] if obj.pk else None
+        return Decimal(str(total or 0)).quantize(Decimal("0.0001"))
+
+    def get_quantity_on_hand(self, obj):
+        return str(self._item_total_on_hand(obj))
+
+    def get_needs_reorder(self, obj):
+        qty = self._item_total_on_hand(obj)
+        if qty <= Decimal("0.0000"):
+            return True
+        return obj.reorder_level > Decimal("0.0000") and qty <= obj.reorder_level
+
+    def get_stock_state(self, obj):
+        qty = self._item_total_on_hand(obj)
+        if qty <= Decimal("0.0000"):
+            return "OUT_OF_STOCK"
+        if obj.reorder_level > Decimal("0.0000") and qty <= obj.reorder_level:
+            return "LOW_STOCK"
+        return "ADEQUATE"
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and "low_stock_threshold" in data and "reorder_level" not in data:
+            data = dict(data)
+            data["reorder_level"] = data["low_stock_threshold"]
+        return super().to_internal_value(data)
 
     def get_base_unit_label(self, obj):
         return unit_label(obj.base_unit)
@@ -418,12 +454,14 @@ class StockBalanceSerializer(serializers.ModelSerializer):
         return unit_label(obj.item.base_unit)
 
     def get_needs_reorder(self, obj):
-        return obj.quantity_on_hand <= obj.item.reorder_level
+        if obj.quantity_on_hand <= Decimal("0.0000"):
+            return True
+        return obj.item.reorder_level > Decimal("0.0000") and obj.quantity_on_hand <= obj.item.reorder_level
 
     def get_stock_state(self, obj):
-        if obj.quantity_on_hand <= 0:
+        if obj.quantity_on_hand <= Decimal("0.0000"):
             return "OUT_OF_STOCK"
-        return "LOW_STOCK" if self.get_needs_reorder(obj) else "ADEQUATE"
+        return "LOW_STOCK" if (obj.item.reorder_level > Decimal("0.0000") and obj.quantity_on_hand <= obj.item.reorder_level) else "ADEQUATE"
 
 
 class StockMovementSerializer(serializers.ModelSerializer):

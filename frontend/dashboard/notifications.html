@@ -89,7 +89,7 @@
     <main class="dash-content">
 
 <section class="panel">
-  <div class="panel-head"><h2>Notifications <span class="notif-count" data-notif-unread hidden style="margin-left:0.4rem;"></span></h2><div class="panel-actions"><button class="btn btn-sm btn-outline" data-notif-all type="button">Mark all read</button></div></div>
+  <div class="panel-head"><h2>Notifications <span class="notif-count" data-notif-unread hidden style="margin-left:0.4rem;"></span></h2><div class="panel-actions" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;"><select class="select" data-notif-type aria-label="Filter notifications by type" style="max-width:210px;"><option value="">All types</option><option value="INVENTORY">Inventory stock alerts</option><option value="INVENTORY_LOW_STOCK">Low stock alerts</option><option value="INVENTORY_OUT_OF_STOCK">Out of stock alerts</option></select><button class="btn btn-sm btn-outline" data-notif-all type="button">Mark all read</button></div></div>
   <div class="notif-list" data-notif-list></div>
   <div class="pagination" data-pagination></div>
 </section>
@@ -128,6 +128,7 @@
     if(t.indexOf("BOOKING")===0) return "calendar";
     if(t==="ENQUIRY_NEW") return "inbox";
     if(t==="REVIEW_NEW") return "star";
+    if(t.indexOf("INVENTORY")===0) return "alertTriangle";
     return "bell";
   }
   function unread(n){ return n.is_read===false; }
@@ -160,6 +161,7 @@
      from the payload regardless of which page is shown). */
   var state={ page:1 };
   var pager=document.querySelector("[data-pagination]");
+  var typeFilter=document.querySelector("[data-notif-type]");
   function renderPager(meta){ JONE.dashboard.renderPagination(pager, meta, { onPage: load }); }
 
   async function load(page){
@@ -168,7 +170,9 @@
     loading=true;
     DATA.loading(list, "list");
     try{
-      var res=await window.API.getNotifications({ page:state.page, page_size: JONE.dashboard.pageSize() });
+      var params={ page:state.page, page_size: JONE.dashboard.pageSize() };
+      if(typeFilter&&typeFilter.value) params.type=typeFilter.value;
+      var res=await window.API.getNotifications(params);
       var d=(res&&res.data)||{};
       var notifs=d.notifications||[];
       if(!notifs.length){
@@ -184,6 +188,7 @@
     }catch(err){ DATA.error(list,"Notifications couldn't be loaded",(err&&err.message)||"Please try again in a moment.",1); }
     finally{ loading=false; }
   }
+  if(typeFilter) typeFilter.addEventListener("change", function(){ load(1); });
   load(1);
 
   // Mark all read — one real POST; success only after the backend confirms.

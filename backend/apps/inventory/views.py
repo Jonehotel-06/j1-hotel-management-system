@@ -3,9 +3,9 @@ import secrets
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
-from django.db.models import Case, Count, F, IntegerField, Min, Q, Sum, Value, When
+from django.db.models import Case, Count, DecimalField, F, IntegerField, Min, Q, Sum, Value, When
 from django.utils.dateparse import parse_date
-from django.db.models.functions import Lower, Trim, Upper
+from django.db.models.functions import Coalesce, Lower, Trim, Upper
 
 from apps.core.utils import hotel_date_bounds
 from drf_spectacular.utils import extend_schema
@@ -49,7 +49,7 @@ from .services.valuation_service import (
 from .services.inventory_service import (
     adjust_stock_balance, approve_purchase_order, approve_stock_count, attach_purchase_order_receipt,
     cancel_purchase_order, canonical_unit, convert_stock_quantity, create_manual_ingredient_issue,
-    create_purchase_order, create_stock_recipe,
+    create_purchase_order, create_stock_recipe, evaluate_item_stock_threshold_alerts,
     issue_stock, mark_purchase_order_ordered, process_pending_pos_consumption, process_pos_stock_consumption,
     receive_goods, record_opening_stock, record_purchase_order_payment, record_stock_return,
     reject_purchase_order, replenish_stock_item, resolve_entered_quantity, retire_stock_recipe,
@@ -338,9 +338,34 @@ class StockItemListCreateView(StockRecordingMixin, APIView):
     }
 
     def get(self, request):
-        queryset=StockItem.objects.select_related("preferred_supplier").order_by("category", "name", "pk")
+        zero_dec = Value(Decimal("0.0000"), output_field=DecimalField(max_digits=14, decimal_places=4))
+        queryset = (
+            StockItem.objects.select_related("preferred_supplier")
+            .annotate(total_on_hand=Coalesce(Sum("balances__quantity_on_hand"), zero_dec))
+            .order_by("category", "name", "pk")
+        )
         if request.query_params.get("active") == "true": queryset=queryset.filter(is_active=True)
         if category:=request.query_params.get("category"): queryset=queryset.filter(category=category)
+        stock_status = (
+            request.query_params.get("stock_status")
+            or request.query_params.get("status")
+            or ""
+        ).strip().upper()
+        if stock_status in ("HEALTHY", "ADEQUATE", "IN_STOCK"):
+            queryset = queryset.filter(total_on_hand__gt=Decimal("0.0000")).filter(total_on_hand__gt=F("reorder_level"))
+        elif stock_status == "LOW_STOCK":
+            queryset = queryset.filter(
+                total_on_hand__gt=Decimal("0.0000"),
+                reorder_level__gt=Decimal("0.0000"),
+                total_on_hand__lte=F("reorder_level"),
+            )
+        elif stock_status == "OUT_OF_STOCK":
+            queryset = queryset.filter(total_on_hand__lte=Decimal("0.0000"))
+        elif stock_status == "NEEDS_REORDER":
+            queryset = queryset.filter(
+                Q(total_on_hand__lte=Decimal("0.0000"))
+                | Q(reorder_level__gt=Decimal("0.0000"), total_on_hand__lte=F("reorder_level"))
+            )
         # SKU search: the SKU, the item name, the category and the printed
         # barcode all identify the same record, so one search box may match any
         # of them. An exact (case-insensitive) SKU match is ordered first
@@ -463,11 +488,14 @@ class StockItemDetailView(StockRecordingMixin, APIView):
     def patch(self, request, pk):
         item=StockItem.objects.select_related("preferred_supplier").filter(pk=pk).first()
         if item is None: raise NotFound("Stock item not found.")
+        previous_reorder_level = item.reorder_level
         serializer=StockItemSerializer(item, data=request.data, partial=True); serializer.is_valid(raise_exception=True)
         try:
             item=serializer.save()
         except IntegrityError as exc:
             raise ValidationError({"detail": "Another record was saved with the same code or the same direct-sale POS menu item. Reload and try again."}) from exc
+        if item.reorder_level != previous_reorder_level:
+            evaluate_item_stock_threshold_alerts(item=item, previous_reorder_level=previous_reorder_level)
         # Classification and direct-sale configuration decide HOW stock is
         # deducted, so the change is auditable like any other control change.
         log_action(
@@ -514,17 +542,18 @@ class StockBalanceListView(APIView):
     def get(self, request):
         params = request.query_params
         queryset = StockBalance.objects.select_related("item", "location")
-        if item_id := _positive_int_param(request, "item_id"):
+        item_id = _positive_int_param(request, "item_id")
+        location_id = _positive_int_param(request, "location_id")
+        if item_id:
             queryset = queryset.filter(item_id=item_id)
-        if location_id := _positive_int_param(request, "location_id"):
+        if location_id:
             queryset = queryset.filter(location_id=location_id)
-        if params.get("reorder") == "true":
-            queryset = queryset.filter(quantity_on_hand__lte=F("item__reorder_level"))
         if item_type := params.get("item_type"):
             queryset = queryset.filter(item__item_type=item_type)
         if active := params.get("active"):
             queryset = queryset.filter(item__is_active=(active == "true"))
-        if search := (params.get("search") or "").strip():
+        search = (params.get("search") or "").strip()
+        if search:
             queryset = queryset.filter(
                 Q(item__sku__icontains=search) | Q(item__name__icontains=search)
                 | Q(item__category__icontains=search) | Q(item__barcode__icontains=search)
@@ -533,12 +562,104 @@ class StockBalanceListView(APIView):
         # Facets are scoped to the same search, locations and stock visibility,
         # but not the selected category or page. Never combine dissimilar units.
         needs_facets = params.get("include_categories") == "true"
-        facets = queryset if needs_facets else None
         category = (params.get("category") or "").strip().lower()
         if category or params.get("uncategorized") == "true":
             queryset = queryset.alias(category_key=Lower(Trim("item__category"))).filter(category_key=category)
+
+        # Compute status breakdown across the scoped queryset before applying stock_status filter.
+        counts_agg = queryset.aggregate(
+            total=Count("pk"),
+            out_of_stock=Count("pk", filter=Q(quantity_on_hand__lte=Decimal("0.0000"))),
+            low_stock=Count(
+                "pk",
+                filter=Q(
+                    quantity_on_hand__gt=Decimal("0.0000"),
+                    item__reorder_level__gt=Decimal("0.0000"),
+                    quantity_on_hand__lte=F("item__reorder_level"),
+                ),
+            ),
+            healthy=Count(
+                "pk",
+                filter=Q(quantity_on_hand__gt=Decimal("0.0000")) & Q(quantity_on_hand__gt=F("item__reorder_level")),
+            ),
+        )
+        unstocked_items = []
+        default_loc = None
+        if active != "false":
+            default_loc = (
+                StockLocation.objects.filter(pk=location_id, is_active=True).first()
+                if location_id
+                else StockLocation.objects.filter(is_active=True).order_by("-is_reception", "pk").first()
+            )
+            if default_loc is not None:
+                unstocked_qs = StockItem.objects.filter(is_active=True, balances__isnull=True)
+                if item_id:
+                    unstocked_qs = unstocked_qs.filter(pk=item_id)
+                if item_type:
+                    unstocked_qs = unstocked_qs.filter(item_type=item_type)
+                if search:
+                    unstocked_qs = unstocked_qs.filter(
+                        Q(sku__icontains=search) | Q(name__icontains=search)
+                        | Q(category__icontains=search) | Q(barcode__icontains=search)
+                    )
+                if category or params.get("uncategorized") == "true":
+                    unstocked_qs = unstocked_qs.alias(category_key=Lower(Trim("category"))).filter(category_key=category)
+                unstocked_items = list(unstocked_qs.order_by("sku", "pk"))
+
+        unstocked_count = len(unstocked_items)
+        out_of_stock_total = (counts_agg["out_of_stock"] or 0) + unstocked_count
+        low_stock_total = counts_agg["low_stock"] or 0
+        healthy_total = counts_agg["healthy"] or 0
+        status_counts = {
+            "all": (counts_agg["total"] or 0) + unstocked_count,
+            "healthy": healthy_total,
+            "low_stock": low_stock_total,
+            "out_of_stock": out_of_stock_total,
+            "needs_reorder": low_stock_total + out_of_stock_total,
+        }
+
+        stock_status = (params.get("stock_status") or params.get("status") or "").strip().upper()
+        if not stock_status and params.get("reorder") == "true":
+            queryset = queryset.filter(quantity_on_hand__lte=F("item__reorder_level"))
+        elif stock_status in ("HEALTHY", "ADEQUATE", "IN_STOCK"):
+            queryset = queryset.filter(quantity_on_hand__gt=Decimal("0.0000")).filter(
+                quantity_on_hand__gt=F("item__reorder_level")
+            )
+        elif stock_status == "LOW_STOCK":
+            queryset = queryset.filter(
+                quantity_on_hand__gt=Decimal("0.0000"),
+                item__reorder_level__gt=Decimal("0.0000"),
+                quantity_on_hand__lte=F("item__reorder_level"),
+            )
+        elif stock_status == "OUT_OF_STOCK":
+            queryset = queryset.filter(quantity_on_hand__lte=Decimal("0.0000"))
+        elif stock_status == "NEEDS_REORDER":
+            queryset = queryset.filter(
+                Q(quantity_on_hand__lte=Decimal("0.0000"))
+                | Q(item__reorder_level__gt=Decimal("0.0000"), quantity_on_hand__lte=F("item__reorder_level"))
+            )
+
+        facets = queryset if needs_facets else None
         ordering = self.ORDERINGS.get(params.get("ordering"), self.ORDERINGS["sku"])
-        response = _page(self, request, queryset.order_by(*ordering), StockBalanceSerializer)
+        ordered_qs = queryset.order_by(*ordering)
+        if stock_status in ("OUT_OF_STOCK", "NEEDS_REORDER") and unstocked_items and default_loc is not None:
+            virtual_balances = [
+                StockBalance(
+                    id=None,
+                    item=item,
+                    location=default_loc,
+                    quantity_on_hand=Decimal("0.0000"),
+                    last_movement_at=None,
+                    updated_at=item.updated_at,
+                )
+                for item in unstocked_items
+            ]
+            combined = list(ordered_qs) + virtual_balances
+            response = _page(self, request, combined, StockBalanceSerializer)
+        else:
+            response = _page(self, request, ordered_qs, StockBalanceSerializer)
+
+        response.data["status_counts"] = status_counts
         if needs_facets:
             groups = (facets.order_by().values(category_key=Lower(Trim("item__category")),
                                                 unit=Upper(Trim("item__base_unit")))
@@ -552,6 +673,7 @@ class StockBalanceListView(APIView):
             response.data["data"] = {
                 "results": response.data["data"], "categories": list(categories.values()),
                 "locations": list(StockLocation.objects.order_by("name", "pk").values("id", "code", "name")),
+                "status_counts": status_counts,
             }
         return response
 

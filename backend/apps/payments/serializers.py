@@ -1,7 +1,9 @@
 # apps/payments/serializers.py
+from django.db import DatabaseError
 from rest_framework import serializers
 
 from .models import Payment, Refund
+from .schema_compat import refund_has_cancellation_request_column
 
 
 class PaymentSerializer(serializers.ModelSerializer):
@@ -27,8 +29,8 @@ class PaymentSerializer(serializers.ModelSerializer):
 class RefundSerializer(serializers.ModelSerializer):
     booking_reference = serializers.CharField(source="booking.booking_reference", read_only=True)
     payment_reference = serializers.CharField(source="payment.reference", read_only=True)
-    cancellation_reference = serializers.CharField(source="cancellation_request.cancellation_reference", read_only=True)
-    requested_by_email = serializers.CharField(source="requested_by.email", read_only=True)
+    cancellation_reference = serializers.SerializerMethodField()
+    requested_by_email = serializers.SerializerMethodField()
 
     class Meta:
         model = Refund
@@ -40,6 +42,25 @@ class RefundSerializer(serializers.ModelSerializer):
             "submitted_at", "processed_at", "failed_at", "created_at",
         ]
         read_only_fields = fields
+
+    def get_cancellation_reference(self, obj) -> str | None:
+        if refund_has_cancellation_request_column():
+            try:
+                req = getattr(obj, "cancellation_request", None)
+                if req and getattr(req, "cancellation_reference", None):
+                    return req.cancellation_reference
+            except DatabaseError:
+                pass
+        meta = getattr(obj, "metadata", None)
+        if isinstance(meta, dict) and meta.get("cancellation_reference"):
+            return str(meta["cancellation_reference"])
+        return None
+
+    def get_requested_by_email(self, obj) -> str | None:
+        try:
+            return obj.requested_by.email if obj.requested_by_id and obj.requested_by else None
+        except Exception:
+            return None
 
 
 class InitializePaymentSerializer(serializers.Serializer):

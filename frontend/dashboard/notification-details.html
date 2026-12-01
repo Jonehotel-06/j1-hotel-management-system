@@ -137,7 +137,7 @@
   var TYPE_ICON = {
     PAYMENT: "wallet", CHECK_IN: "logOut", CHECK_OUT: "logOut", CHECKOUT_AUTO: "logOut",
     CHECKOUT_DUE_SOON: "clock", BOOKING: "calendar", ENQUIRY: "inbox",
-    REVIEW: "star",
+    REVIEW: "star", INVENTORY: "alertTriangle",
   };
   function iconFor(type){
     var t = String(type || "");
@@ -184,7 +184,7 @@
     if (!related || !related.link) return "";
     var labels = {
       booking: "Open booking", payment: "Open payment", guest: "Open guest",
-      room: "Open rooms", enquiry: "Open enquiry", notification: "Open",
+      room: "Open rooms", enquiry: "Open enquiry", inventory: "Open inventory item", notification: "Open",
     };
     var label = labels[related.kind] || "Open related record";
     var href = JONE.appUrl(related.link);

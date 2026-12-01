@@ -494,6 +494,8 @@ CORS_ALLOW_HEADERS = (
     "idempotency-key",
     "x-jone-terminal",
     "x-jone-desktop-key",
+    "x-jone-device-token",
+    "x-jone-department",
     "x-request-id",
 )
 

@@ -282,3 +282,70 @@ class FaceRetentionTests(BaseAPITestCase):
         self.assertEqual((due.status, due.descriptor), ("EXPIRED", []))
         self.assertFalse(FaceVerificationAttempt.objects.filter(pk=old.pk).exists())
         self.assertTrue(FaceVerificationAttempt.objects.filter(pk=recent.pk).exists())
+
+
+class FaceAttendanceSettingsAndSupervisedEnrollmentTests(BaseAPITestCase):
+    def setUp(self):
+        super().setUp()
+        self.worker = make_staff("face-mobile@staff.dev", role=User.Role.HOUSEKEEPING)
+        self.manager = make_staff("face-mgr@staff.dev", role=User.Role.GENERAL_MANAGER)
+        self.admin = make_staff("face-admin@staff.dev", role=User.Role.ADMIN)
+
+    def test_supervised_staff_face_enrollment_and_maker_checker_approval(self):
+        staff_url = f"/api/admin/staff-operations/face/staff/{self.worker.pk}/"
+        self.auth(self.manager)
+        res = self.client.post(staff_url, {"action": "enroll", "descriptor": ENROLLED}, format="json")
+        self.assertEqual(res.status_code, 201, res.content)
+        tpl_id = res.json()["data"]["id"]
+
+        status_res = self.client.get(staff_url)
+        self.assertEqual(status_res.status_code, 200)
+        self.assertFalse(status_res.json()["data"]["enrolled"])
+        self.assertEqual(status_res.json()["data"]["latest"]["status"], "PENDING")
+
+        # Approve via queue action
+        approve_res = self.client.post(_action(tpl_id, "approve"), {"note": "Verified in person"}, format="json")
+        self.assertEqual(approve_res.status_code, 200, approve_res.content)
+
+        status_after = self.client.get(staff_url)
+        self.assertTrue(status_after.json()["data"]["enrolled"])
+
+        # Revoke via staff endpoint
+        revoke_res = self.client.post(staff_url, {"action": "revoke", "note": "Re-enrolling"}, format="json")
+        self.assertEqual(revoke_res.status_code, 200, revoke_res.content)
+        self.assertEqual(FaceTemplate.objects.get(pk=tpl_id).status, "REVOKED")
+
+    def test_enable_face_in_attendance_settings_allows_mobile_self_clock_with_valid_face_probe(self):
+        from apps.staff_operations.attendance_settings_models import AttendanceSettings
+
+        settings_obj = AttendanceSettings.get_settings()
+        settings_obj.enable_self_attendance = False
+        settings_obj.enable_face = True
+        settings_obj.save(update_fields=["enable_self_attendance", "enable_face", "updated_at"])
+
+        FaceTemplate.objects.create(
+            staff=self.worker,
+            status=FaceTemplate.Status.ACTIVE,
+            descriptor=ENROLLED,
+            decided_by=self.manager,
+            decided_at=timezone.now(),
+        )
+
+        # Mobile worker without any workstation header can clock in using a matching face_probe
+        self.auth(self.worker)
+        bad_probe = self.client.post(
+            CLOCK,
+            {"action": "CLOCK_IN", "face_probe": OTHER_FACE, "idempotency_key": "mob-face-bad"},
+            format="json",
+        )
+        self.assertEqual(bad_probe.status_code, 422)
+
+        ok_probe = self.client.post(
+            CLOCK,
+            {"action": "CLOCK_IN", "face_probe": SAME_FACE, "idempotency_key": "mob-face-ok"},
+            format="json",
+        )
+        self.assertEqual(ok_probe.status_code, 201, ok_probe.content)
+        rec = AttendanceRecord.objects.get(staff=self.worker)
+        self.assertEqual(rec.verification_method, "FACE")
+

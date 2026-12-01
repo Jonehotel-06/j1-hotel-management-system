@@ -47,9 +47,12 @@ class FaceEnrollmentView(APIView):
                                  "verification_required": face_service.face_verification_required()})
 
     def post(self, request):
+        descriptor = request.data.get("descriptor")
+        if descriptor is None:
+            descriptor = request.data.get("embedding")
         try:
             template = face_service.request_enrollment(staff=request.user, actor=request.user,
-                                                       descriptor=request.data.get("descriptor"))
+                                                       descriptor=descriptor)
         except DjangoValidationError as exc:
             _raise_django(exc)
         return success_response(_template_summary(template), message="Enrollment submitted for approval.",
@@ -64,11 +67,75 @@ class FaceEnrollmentQueueView(APIView):
         queryset = FaceTemplate.objects.select_related("staff").all()
         if value := request.query_params.get("status"):
             queryset = queryset.filter(status=value.upper())
+        if staff_id := request.query_params.get("staff_id"):
+            queryset = queryset.filter(staff_id=staff_id)
         paginator = StandardPagination()
         page = paginator.paginate_queryset(queryset, request, view=self)
-        data = [{**_template_summary(t), "staff_id": t.staff_id, "staff_email": t.staff.email,
-                 "is_self": t.staff_id == request.user.pk} for t in page]
+        data = [{**_template_summary(t), "staff_id": t.staff_id, "staff_name": t.staff.full_name,
+                 "staff_email": t.staff.email, "is_self": t.staff_id == request.user.pk} for t in page]
         return paginator.get_paginated_response(data)
+
+
+class StaffFaceEnrollmentManageView(APIView):
+    """Supervisor/Admin view to inspect or enrol facial verification for a specific staff member."""
+    permission_classes = [HasCapability]; required_capability = "attendance.manage"
+
+    def get(self, request, staff_id: int):
+        from apps.accounts.models import User
+        target = get_object_or_404(User, pk=staff_id)
+        latest = FaceTemplate.objects.filter(staff=target).first()
+        active = FaceTemplate.objects.filter(staff=target, status=FaceTemplate.Status.ACTIVE).first()
+        return success_response({
+            "staff_id": target.pk,
+            "staff_name": target.full_name,
+            "staff_email": target.email,
+            "enrolled": active is not None,
+            "latest": _template_summary(latest),
+            "verification_required": face_service.face_verification_required(),
+        })
+
+    def post(self, request, staff_id: int):
+        from apps.accounts.models import User
+        target = get_object_or_404(User, pk=staff_id)
+        action = str(request.data.get("action") or "enroll").lower()
+        if action == "revoke":
+            template = (
+                FaceTemplate.objects.filter(
+                    staff=target,
+                    status__in=[FaceTemplate.Status.ACTIVE, FaceTemplate.Status.PENDING],
+                )
+                .order_by("-requested_at")
+                .first()
+            )
+            if template is None:
+                raise ValidationError({"detail": "No active or pending facial enrollment to revoke."})
+            try:
+                template = face_service.reject_or_revoke(
+                    template=template,
+                    actor=request.user,
+                    revoke=template.status == FaceTemplate.Status.ACTIVE,
+                    note=str(request.data.get("note", ""))[:200],
+                )
+            except DjangoValidationError as exc:
+                _raise_django(exc)
+            return success_response(_template_summary(template), message="Facial template revoked.")
+
+        descriptor = request.data.get("descriptor")
+        if descriptor is None:
+            descriptor = request.data.get("embedding")
+        try:
+            template = face_service.request_supervised_enrollment(
+                staff=target,
+                actor=request.user,
+                descriptor=descriptor,
+            )
+        except DjangoValidationError as exc:
+            _raise_django(exc)
+        return success_response(
+            _template_summary(template),
+            message="Supervised facial enrollment captured and queued for approval.",
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class FaceEnrollmentActionView(APIView):

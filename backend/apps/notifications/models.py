@@ -33,6 +33,8 @@ class Notification(models.Model):
         CHECKOUT_AUTO = "CHECKOUT_AUTO", "Automatic checkout"
         ENQUIRY_NEW = "ENQUIRY_NEW", "New enquiry"
         REVIEW_NEW = "REVIEW_NEW", "New customer review"
+        INVENTORY_LOW_STOCK = "INVENTORY_LOW_STOCK", "Inventory low stock"
+        INVENTORY_OUT_OF_STOCK = "INVENTORY_OUT_OF_STOCK", "Inventory out of stock"
         SYSTEM = "SYSTEM", "System"
 
     recipient = models.ForeignKey(

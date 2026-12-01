@@ -29,6 +29,12 @@ class NotificationListView(generics.ListAPIView):
         qs = Notification.objects.filter(recipient=self.request.user)
         if self.request.query_params.get("unread") in ("1", "true"):
             qs = qs.filter(is_read=False)
+        notif_type = (self.request.query_params.get("type") or "").strip().upper()
+        if notif_type:
+            if notif_type == "INVENTORY":
+                qs = qs.filter(type__in=[Notification.Type.INVENTORY_LOW_STOCK, Notification.Type.INVENTORY_OUT_OF_STOCK])
+            else:
+                qs = qs.filter(type=notif_type)
         return qs.order_by("-created_at")
 
     def list(self, request, *args, **kwargs):

@@ -25,6 +25,7 @@ from apps.core.utils import generate_cancellation_reference, money
 from apps.hotel.models import HotelSettings
 from apps.notifications.services import notify_staff, notify_users
 from apps.payments.models import Payment, Refund
+from apps.payments.schema_compat import refunds_for_enquiry, safe_refund_queryset
 
 from .models import Enquiry
 
@@ -84,7 +85,8 @@ def resolve_cancellation_links(enquiry: Enquiry):
     if enquiry.enquiry_type != Enquiry.EnquiryType.CANCELLATION:
         return enquiry
 
-    metadata = dict(enquiry.metadata or {})
+    raw_meta = enquiry.metadata
+    metadata = dict(raw_meta) if isinstance(raw_meta, dict) else {}
     issues = []
 
     booking = _find_booking(enquiry.booking_reference)
@@ -150,7 +152,8 @@ def _notify_staff_safe(**kwargs):
         logger.warning("Could not create staff notification (%s)", exc.__class__.__name__)
 
 def _mark_email_queued(enquiry: Enquiry, key: str) -> bool:
-    events = dict(enquiry.email_events or {})
+    raw_events = enquiry.email_events
+    events = dict(raw_events) if isinstance(raw_events, dict) else {}
     if events.get(key):
         return False
     events[key] = timezone.now().isoformat()
@@ -296,7 +299,7 @@ def get_public_cancellation_status(reference, token):
     enquiry = Enquiry.objects.filter(
         cancellation_reference=reference,
         enquiry_type=Enquiry.EnquiryType.CANCELLATION,
-    ).select_related("related_booking", "related_payment").prefetch_related("refunds").first()
+    ).select_related("related_booking", "related_payment").first()
     if enquiry is None or not enquiry.public_token_matches(token):
         raise NotFound("Cancellation request not found.")
     return enquiry
@@ -593,7 +596,7 @@ def close_request(enquiry_id, *, staff_user, notes="", request=None):
 
 def refresh_refund_summary(enquiry: Enquiry):
     """Sync cancellation request summary fields from linked Refund rows."""
-    refunds = list(enquiry.refunds.select_related("payment", "booking").order_by("-created_at"))
+    refunds = refunds_for_enquiry(enquiry)
     if not refunds:
         return enquiry
     latest = refunds[0]
@@ -631,7 +634,11 @@ def refresh_refund_summary(enquiry: Enquiry):
 
 
 def processed_refund_total_for_booking(booking):
-    total = booking.refunds.filter(status=Refund.Status.PROCESSED).aggregate(total=Sum("amount"))["total"]
+    total = (
+        safe_refund_queryset(select_related_fields=())
+        .filter(booking=booking, status=Refund.Status.PROCESSED)
+        .aggregate(total=Sum("amount"))["total"]
+    )
     return Decimal(total or 0).quantize(Decimal("0.01"))
 
 # Backwards/semantic alias used by the payments service.

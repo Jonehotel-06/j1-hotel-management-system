@@ -143,8 +143,9 @@ class AttendanceDashboardView(APIView):
             staff_qs = staff_qs.filter(pk=staff_id)
         staff_list = list(staff_qs.order_by("last_name", "first_name", "pk"))
         if department:
-            from apps.accounts.departments import department_for_user
-            staff_list = [u for u in staff_list if department_for_user(u) == department]
+            from apps.accounts.departments import _normalize_department_code, department_for_user
+            norm_dept = _normalize_department_code(department) or department.upper()
+            staff_list = [u for u in staff_list if (_normalize_department_code(department_for_user(u)) or department_for_user(u).upper()) == norm_dept]
 
         # Days to report
         if day is not None:

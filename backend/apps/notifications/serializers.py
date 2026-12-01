@@ -66,7 +66,8 @@ class NotificationDetailSerializer(NotificationSerializer):
 
             query = parse_qs(urlparse(link).query)
             reference = (
-                query.get("ref") or query.get("reference") or query.get("id") or [""]
+                query.get("ref") or query.get("reference") or query.get("id")
+                or query.get("sku") or query.get("search") or [""]
             )[0]
         kind = "system"
         lowered = page.lower()
@@ -80,6 +81,8 @@ class NotificationDetailSerializer(NotificationSerializer):
             kind = "room"
         elif "enquir" in lowered:
             kind = "enquiry"
+        elif "inventory" in lowered or "procurement" in lowered:
+            kind = "inventory"
         elif "notification" in lowered:
             kind = "notification"
         if kind == "system" and not reference:

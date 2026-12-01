@@ -10,6 +10,7 @@ from rest_framework.views import APIView
 
 from apps.core.permissions import IsEnquiryStaff, IsManagerOrAdmin
 from apps.core.responses import success_response
+from apps.payments.schema_compat import attach_refund_summaries_to_enquiries
 
 from .models import Enquiry
 from .serializers import (
@@ -81,7 +82,6 @@ class EnquiryAdminListView(generics.ListAPIView):
                 "related_booking", "related_booking__guest", "related_booking__room_type",
                 "related_payment", "processed_by",
             )
-            .prefetch_related("refunds")
             .order_by("-created_at")
         )
         params = self.request.query_params
@@ -111,6 +111,17 @@ class EnquiryAdminListView(generics.ListAPIView):
             ).distinct()
         return qs
 
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            attach_refund_summaries_to_enquiries(page)
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        items = attach_refund_summaries_to_enquiries(queryset)
+        serializer = self.get_serializer(items, many=True)
+        return success_response(serializer.data)
+
 
 @extend_schema(tags=["Admin · Enquiries"])
 class EnquiryAdminDetailView(generics.RetrieveUpdateAPIView):
@@ -122,10 +133,12 @@ class EnquiryAdminDetailView(generics.RetrieveUpdateAPIView):
         return Enquiry.objects.select_related(
             "related_booking", "related_booking__guest", "related_booking__room_type",
             "related_payment", "processed_by",
-        ).prefetch_related("refunds")
+        )
 
     def retrieve(self, request, *args, **kwargs):
-        return success_response(self.get_serializer(self.get_object()).data)
+        instance = self.get_object()
+        attach_refund_summaries_to_enquiries([instance])
+        return success_response(self.get_serializer(instance).data)
 
     def partial_update(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -138,6 +151,7 @@ class EnquiryAdminDetailView(generics.RetrieveUpdateAPIView):
 
             log_action(actor=request.user, action="ENQUIRY_STATUS_CHANGED", instance=instance,
                        changes={"status": [before["status"], instance.status]}, request=request)
+        attach_refund_summaries_to_enquiries([instance])
         return success_response(self.get_serializer(instance).data, message="Enquiry updated.")
 
 
@@ -152,7 +166,8 @@ class _CancellationActionView(APIView):
         enquiry = Enquiry.objects.select_related(
             "related_booking", "related_booking__guest", "related_booking__room_type",
             "related_payment", "processed_by",
-        ).prefetch_related("refunds").get(pk=enquiry.pk)
+        ).get(pk=enquiry.pk)
+        attach_refund_summaries_to_enquiries([enquiry])
         return success_response(EnquiryAdminSerializer(enquiry, context={"request": request}).data, message=self.success_message)
 
 
@@ -238,7 +253,8 @@ class CancellationProcessRefundView(APIView):
         enquiry = Enquiry.objects.select_related(
             "related_booking", "related_booking__guest", "related_booking__room_type",
             "related_payment", "processed_by",
-        ).prefetch_related("refunds").get(pk=enquiry.pk)
+        ).get(pk=enquiry.pk)
+        attach_refund_summaries_to_enquiries([enquiry])
         return success_response(
             {
                 "refund": {

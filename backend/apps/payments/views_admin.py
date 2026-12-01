@@ -12,6 +12,7 @@ from apps.core.responses import success_response
 from apps.core.utils import money
 
 from .models import Payment, Refund
+from .schema_compat import refund_has_cancellation_request_column, safe_refund_queryset
 from .serializers import PaymentSerializer, RecordOfflinePaymentSerializer, RefundSerializer
 from .services import payment_service
 
@@ -84,8 +85,11 @@ class AdminRefundListView(generics.ListAPIView):
     serializer_class = RefundSerializer
 
     def get_queryset(self):
-        qs = Refund.objects.select_related(
-            "booking", "booking__guest", "payment", "cancellation_request", "requested_by"
+        has_cancel_col = refund_has_cancellation_request_column()
+        qs = safe_refund_queryset(
+            select_related_fields=(
+                "booking", "booking__guest", "payment", "cancellation_request", "requested_by"
+            )
         ).order_by("-created_at")
         params = self.request.query_params
         if status_param := params.get("status"):
@@ -95,15 +99,17 @@ class AdminRefundListView(generics.ListAPIView):
         if payment_reference := params.get("payment_reference"):
             qs = qs.filter(payment__reference=payment_reference)
         if search := params.get("search"):
-            qs = qs.filter(
+            search_q = (
                 Q(booking__booking_reference__icontains=search)
                 | Q(payment__reference__icontains=search)
                 | Q(payment__transaction_id__icontains=search)
                 | Q(paystack_refund_id__icontains=search)
                 | Q(paystack_refund_reference__icontains=search)
-                | Q(cancellation_request__cancellation_reference__icontains=search)
                 | Q(booking__guest__email__icontains=search)
             )
+            if has_cancel_col:
+                search_q |= Q(cancellation_request__cancellation_reference__icontains=search)
+            qs = qs.filter(search_q)
         return qs
 
 
@@ -114,7 +120,11 @@ class AdminRefundDetailView(generics.RetrieveAPIView):
     serializer_class = RefundSerializer
 
     def get_queryset(self):
-        return Refund.objects.select_related("booking", "booking__guest", "payment", "cancellation_request", "requested_by")
+        return safe_refund_queryset(
+            select_related_fields=(
+                "booking", "booking__guest", "payment", "cancellation_request", "requested_by"
+            )
+        )
 
     def retrieve(self, request, *args, **kwargs):
         return success_response(self.get_serializer(self.get_object()).data)

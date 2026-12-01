@@ -35,6 +35,7 @@ from apps.core.utils import generate_payment_reference, money
 from apps.notifications.services import notify_staff, notify_users
 
 from ..models import Payment, Refund
+from ..schema_compat import refund_has_cancellation_request_column, safe_refund_queryset
 from . import paystack
 from apps.finance.services.folio_service import (
     booking_folio_charge_balance,
@@ -599,7 +600,7 @@ def _provider_amount(data):
 
 
 def _active_refund_total(payment, *, exclude_pk=None):
-    qs = Refund.objects.filter(payment=payment, status__in=REFUND_ACTIVE_STATUSES)
+    qs = safe_refund_queryset(select_related_fields=()).filter(payment=payment, status__in=REFUND_ACTIVE_STATUSES)
     if exclude_pk:
         qs = qs.exclude(pk=exclude_pk)
     return (qs.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")).quantize(Decimal("0.01"))
@@ -607,7 +608,8 @@ def _active_refund_total(payment, *, exclude_pk=None):
 
 def _processed_refund_total(payment):
     return (
-        Refund.objects.filter(payment=payment, status=Refund.Status.PROCESSED)
+        safe_refund_queryset(select_related_fields=())
+        .filter(payment=payment, status=Refund.Status.PROCESSED)
         .aggregate(total=Sum("amount"))["total"]
         or Decimal("0.00")
     ).quantize(Decimal("0.01"))
@@ -629,7 +631,8 @@ def _reconcile_payment_and_booking_refunds(payment, *, request=None):
 
     booking = Booking.objects.select_for_update().get(pk=payment.booking_id)
     processed_for_booking = (
-        Refund.objects.filter(booking=booking, status=Refund.Status.PROCESSED)
+        safe_refund_queryset(select_related_fields=())
+        .filter(booking=booking, status=Refund.Status.PROCESSED)
         .aggregate(total=Sum("amount"))["total"]
         or Decimal("0.00")
     ).quantize(Decimal("0.01"))
@@ -703,7 +706,7 @@ def _mark_refund_status(refund, new_status, *, provider_data=None, failure_reaso
         _reconcile_payment_and_booking_refunds(refund.payment, request=request)
         # Keep the cancellation request summary in sync, but avoid a module-level
         # import to prevent a service cycle at import time.
-        if refund.cancellation_request_id:
+        if refund_has_cancellation_request_column() and refund.cancellation_request_id:
             try:
                 from apps.enquiries import services as enquiry_services
 
@@ -719,7 +722,9 @@ def _mark_refund_status(refund, new_status, *, provider_data=None, failure_reaso
 
 def _notify_refund_status(refund_pk, previous_status, new_status):
     try:
-        refund = Refund.objects.select_related("booking", "booking__guest", "booking__guest__user", "cancellation_request").get(pk=refund_pk)
+        refund = safe_refund_queryset(
+            select_related_fields=("booking", "booking__guest", "booking__guest__user", "cancellation_request")
+        ).get(pk=refund_pk)
     except Refund.DoesNotExist:
         return
 
@@ -852,7 +857,9 @@ def _find_or_create_refund_from_provider(payment, data, *, event_status):
     provider_reference = _refund_provider_reference(data)
     amount = _provider_amount(data) or Decimal("0.00")
 
-    qs = Refund.objects.select_for_update().select_related("payment", "booking", "cancellation_request")
+    qs = safe_refund_queryset(
+        select_related_fields=("payment", "booking", "cancellation_request")
+    ).select_for_update()
     refund = None
     if provider_id:
         refund = qs.filter(paystack_refund_id=provider_id).first()
@@ -927,12 +934,21 @@ def initiate_cancellation_refund(*, enquiry, staff_user, customer_note="", merch
         if payment.currency.upper() != "NGN":
             raise PaymentError("Paystack refunds are only supported for NGN payments.")
 
-        existing = (
-            Refund.objects.select_for_update()
-            .filter(cancellation_request=enquiry)
-            .order_by("-created_at")
-            .first()
-        )
+        if refund_has_cancellation_request_column():
+            existing = (
+                Refund.objects.select_for_update()
+                .filter(cancellation_request=enquiry)
+                .order_by("-created_at")
+                .first()
+            )
+        else:
+            existing = (
+                safe_refund_queryset(select_related_fields=())
+                .select_for_update()
+                .filter(payment=payment)
+                .order_by("-created_at")
+                .first()
+            )
         if existing and existing.status in REFUND_ACTIVE_STATUSES:
             return existing
         if existing and existing.status == Refund.Status.PROCESSED:
@@ -992,10 +1008,11 @@ def initiate_cancellation_refund(*, enquiry, staff_user, customer_note="", merch
         if manager_approval_required and not has_capability(staff_user, "payment.refund.approve"):
             raise PaymentError("This refund amount requires manager approval.")
 
+        has_cancel_col = refund_has_cancellation_request_column()
         refund_defaults = {
             "booking": booking,
             "payment": payment,
-            "cancellation_request": enquiry,
+            **({"cancellation_request": enquiry} if has_cancel_col else {}),
             "amount": amount,
             "currency": payment.currency,
             "status": Refund.Status.PENDING,
@@ -1067,12 +1084,16 @@ def initiate_cancellation_refund(*, enquiry, staff_user, customer_note="", merch
         raise
 
     with transaction.atomic():
-        refund = Refund.objects.select_for_update().select_related("booking", "payment", "cancellation_request").get(pk=refund.pk)
+        refund = safe_refund_queryset(
+            select_related_fields=("booking", "payment", "cancellation_request")
+        ).select_for_update().get(pk=refund.pk)
         status_value = _normalise_refund_status(paystack_data.get("status"))
         refund.metadata = {**refund.metadata, "submission_state": "SUBMITTED", "paystack_create_response_status": str(paystack_data.get("status", ""))}
         refund = _mark_refund_status(refund, status_value, provider_data=paystack_data, request=request, event_name="refund.create", force_notify=True)
-        if refund.cancellation_request_id:
+        if refund_has_cancellation_request_column() and refund.cancellation_request_id:
             enquiry_services.sync_refund_summary(refund.cancellation_request)
+        else:
+            enquiry_services.sync_refund_summary(enquiry)
 
     log_action(
         actor=staff_user,

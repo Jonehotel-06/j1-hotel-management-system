@@ -47,7 +47,14 @@ class FaceOutcome:
 
 
 def face_verification_required() -> bool:
-    return bool(getattr(settings, "STAFF_FACE_VERIFICATION_REQUIRED", False))
+    if bool(getattr(settings, "STAFF_FACE_VERIFICATION_REQUIRED", False)):
+        return True
+    try:
+        from ..attendance_settings_models import AttendanceSettings
+
+        return bool(AttendanceSettings.get_settings().enable_face)
+    except Exception:
+        return False
 
 
 def match_threshold() -> float:
@@ -105,6 +112,32 @@ def request_enrollment(*, staff: User, actor: User, descriptor) -> FaceTemplate:
             _clear(old, FaceTemplate.Status.REJECTED, decided_by=None, note="superseded by a newer request")
         template = FaceTemplate.objects.create(staff=staff, status=FaceTemplate.Status.PENDING, descriptor=values)
     log_action(actor=actor, action="FACE_ENROLLMENT_REQUESTED", instance=template, metadata={"staff_id": staff.pk})
+    return template
+
+
+def request_supervised_enrollment(*, staff: User, actor: User, descriptor) -> FaceTemplate:
+    """Allow an authorized supervisor/manager (holding ``attendance.manage``) to capture a staff member's face enrollment."""
+    if not has_capability(actor, "attendance.manage"):
+        log_action(actor=actor, action="FACE_ENROLLMENT_DENIED", instance=None,
+                   metadata={"staff_id": staff.pk, "reason": "missing_manage_capability"})
+        raise PermissionDenied("Supervised facial enrollment requires attendance management rights.")
+    values = validate_descriptor(descriptor)
+    with transaction.atomic():
+        list(FaceTemplate.objects.select_for_update().filter(staff=staff).values_list("pk", flat=True))
+        for old in FaceTemplate.objects.filter(staff=staff, status=FaceTemplate.Status.PENDING):
+            _clear(old, FaceTemplate.Status.REJECTED, decided_by=actor, note="superseded by a newer supervised capture")
+        template = FaceTemplate.objects.create(
+            staff=staff,
+            status=FaceTemplate.Status.PENDING,
+            descriptor=values,
+            decision_note=f"Captured by {actor.email}"[:200],
+        )
+    log_action(
+        actor=actor,
+        action="FACE_ENROLLMENT_REQUESTED",
+        instance=template,
+        metadata={"staff_id": staff.pk, "supervised_by": actor.pk},
+    )
     return template
 
 

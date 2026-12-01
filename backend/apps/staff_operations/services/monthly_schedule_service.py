@@ -42,6 +42,58 @@ def _require_shift_manage(actor: User) -> None:
         raise PermissionDenied("This user cannot manage staff schedules.")
 
 
+def _norm_dept(value: str) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    try:
+        from apps.accounts.departments import _normalize_department_code
+        return _normalize_department_code(raw) or raw.upper()
+    except Exception:
+        return raw.upper()
+
+
+DEFAULT_SHIFT_PATTERNS = (
+    ("P52", "Standard 5 Days On / 2 Days Off", 5, 2),
+    ("P61", "6 Days On / 1 Day Off", 6, 1),
+    ("P31", "3 Days On / 1 Day Off", 3, 1),
+    ("P21", "2 Days On / 1 Day Off", 2, 1),
+    ("P42", "4 Days On / 2 Days Off", 4, 2),
+)
+
+
+def ensure_default_shift_patterns_and_templates() -> list[ShiftPattern]:
+    """Ensure baseline shift patterns and a default day shift template exist if none are configured."""
+    default_tpl = ShiftTemplate.objects.filter(is_active=True).order_by("start_time").first()
+    if default_tpl is None:
+        default_tpl, _ = ShiftTemplate.objects.get_or_create(
+            code="STD-DAY",
+            defaults={
+                "name": "Standard Day Shift",
+                "department": "",
+                "start_time": time(8, 0),
+                "end_time": time(17, 0),
+                "unpaid_break_minutes": 60,
+                "is_active": True,
+            },
+        )
+    if not ShiftPattern.objects.filter(is_active=True).exists():
+        for code, name, work_days, rest_days in DEFAULT_SHIFT_PATTERNS:
+            ShiftPattern.objects.get_or_create(
+                code=code,
+                defaults={
+                    "name": name,
+                    "department": "",
+                    "mode": ShiftPattern.Mode.SIMPLE,
+                    "work_days": work_days,
+                    "rest_days": rest_days,
+                    "default_template": default_tpl,
+                    "is_active": True,
+                },
+            )
+    return list(ShiftPattern.objects.filter(is_active=True).select_related("default_template"))
+
+
 def _staff_for_schedule(schedule: MonthlySchedule):
     """Active operational staff in scope for a schedule (optionally one department)."""
     qs = (
@@ -54,14 +106,19 @@ def _staff_for_schedule(schedule: MonthlySchedule):
         # Department is resolved from the staff profile / role, never trusted blindly.
         from apps.accounts.departments import department_for_user
 
-        staff = [u for u in qs.order_by("last_name", "first_name", "pk") if department_for_user(u) == schedule.department]
+        target_dept = _norm_dept(schedule.department)
+        staff = [
+            u for u in qs.order_by("last_name", "first_name", "pk")
+            if _norm_dept(department_for_user(u)) == target_dept
+        ]
         return staff
     return list(qs.order_by("last_name", "first_name", "pk"))
 
 
 def _department_of(staff: User) -> str:
     try:
-        return str(staff.department or "")
+        from apps.accounts.departments import department_for_user
+        return department_for_user(staff) or _norm_dept(getattr(staff, "department", ""))
     except Exception:
         return ""
 
@@ -100,9 +157,13 @@ def _pattern_for(staff: User, department: str, patterns: list[ShiftPattern]) -> 
         for pat in patterns:
             if pat.pk == own_id:
                 return pat
+        own_pat = ShiftPattern.objects.select_related("default_template").filter(pk=own_id, is_active=True).first()
+        if own_pat is not None:
+            return own_pat
     # 2. A department-specific pattern.
+    norm_dept = _norm_dept(department)
     for pat in patterns:
-        if pat.department and pat.department == department:
+        if pat.department and _norm_dept(pat.department) == norm_dept:
             return pat
     # 3. The hotel-wide (departmentless) pattern.
     for pat in patterns:
@@ -116,10 +177,28 @@ def _template_for(pattern: ShiftPattern | None, department: str) -> ShiftTemplat
         tpl = pattern.default_template
         if tpl.is_active:
             return tpl
-    return (
-        ShiftTemplate.objects.filter(is_active=True, department=department).order_by("start_time").first()
-        or ShiftTemplate.objects.filter(is_active=True).order_by("start_time").first()
+    norm_dept = _norm_dept(department)
+    active_templates = list(ShiftTemplate.objects.filter(is_active=True).order_by("start_time"))
+    for tpl in active_templates:
+        if tpl.department and _norm_dept(tpl.department) == norm_dept:
+            return tpl
+    for tpl in active_templates:
+        if not tpl.department:
+            return tpl
+    if active_templates:
+        return active_templates[0]
+    default_tpl, _ = ShiftTemplate.objects.get_or_create(
+        code="STD-DAY",
+        defaults={
+            "name": "Standard Day Shift",
+            "department": "",
+            "start_time": time(8, 0),
+            "end_time": time(17, 0),
+            "unpaid_break_minutes": 60,
+            "is_active": True,
+        },
     )
+    return default_tpl
 
 
 @transaction.atomic
@@ -140,6 +219,8 @@ def generate_monthly_schedule(
     start, end = month_bounds(schedule.year, schedule.month)
     if patterns is None:
         patterns = list(ShiftPattern.objects.filter(is_active=True).select_related("default_template"))
+        if not patterns:
+            patterns = ensure_default_shift_patterns_and_templates()
     staff_list = _staff_for_schedule(schedule)
     if staff_ids:
         wanted = set(int(x) for x in staff_ids)

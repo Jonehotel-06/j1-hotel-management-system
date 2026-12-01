@@ -366,6 +366,7 @@
     fingerprintEnrollments:"/api/admin/staff-operations/fingerprint/enrollments/",
     fingerprintStaff:      "/api/admin/staff-operations/fingerprint/staff/",
     faceEnrollment:        "/api/admin/staff-operations/face/enrollment/",
+    faceStaff:             "/api/admin/staff-operations/face/staff/",
     faceEnrollments:       "/api/admin/staff-operations/face/enrollments/",
     temporaryCredential:   "/api/admin/staff-operations/biometrics/temporary-credential/",
     receptionTerminal:     "/api/admin/staff-operations/biometrics/reception-terminal/",

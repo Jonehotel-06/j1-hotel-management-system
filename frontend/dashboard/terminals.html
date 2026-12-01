@@ -105,6 +105,13 @@
       </div>
       <div id="rt-enroll-queue"></div>
     </div>
+    <div class="panel-body" style="padding-top:0;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.35rem;">
+        <h3 style="font-size:var(--fs-md);margin:0;">Facial Enrolment Queue</h3>
+        <button class="btn btn-sm btn-outline" type="button" id="rt-face-queue-refresh">Refresh queue</button>
+      </div>
+      <div id="rt-face-queue"></div>
+    </div>
   </section>
 
   <section class="panel"><div class="panel-head"><h2>Workstation registry</h2><div class="panel-actions"><button class="btn btn-sm btn-outline" type="button" data-terminal-clear>Clear this browser</button><button class="btn btn-sm btn-outline" type="button" data-terminal-refresh>Refresh</button><button class="btn btn-sm" type="button" data-terminal-new>Register workstation</button></div></div>
@@ -184,7 +191,7 @@
     </div>
   </section>
 </main></div></div>
-<script src="../js/runtime-config.js?v=1.2.0"></script><script src="../js/config.js?v=1.2.0"></script><script src="../js/utils.js?v=1.2.0"></script><script src="../js/icons.js?v=1.2.0"></script><script src="../js/api.js?v=1.2.0"></script><script src="../js/theme.js?v=1.2.0"></script><script src="../js/ui.js?v=1.2.0"></script><script src="../js/auth.js?v=1.2.0"></script><script src="../js/navigation.js?v=1.2.0"></script><script src="../js/dashboard.js?v=1.2.0"></script><script src="../js/table-fit.js?v=1.2.0"></script><script src="../js/operations.js?v=1.2.0"></script><script src="../js/reader-agent.js?v=1.2.0"></script>
+<script src="../js/runtime-config.js?v=1.2.0"></script><script src="../js/config.js?v=1.2.0"></script><script src="../js/utils.js?v=1.2.0"></script><script src="../js/icons.js?v=1.2.0"></script><script src="../js/api.js?v=1.2.0"></script><script src="../js/theme.js?v=1.2.0"></script><script src="../js/ui.js?v=1.2.0"></script><script src="../js/auth.js?v=1.2.0"></script><script src="../js/navigation.js?v=1.2.0"></script><script src="../js/dashboard.js?v=1.2.0"></script><script src="../js/table-fit.js?v=1.2.0"></script><script src="../js/operations.js?v=1.2.0"></script><script src="../js/reader-agent.js?v=1.2.0"></script><script src="../js/face-verification.js?v=1.2.0"></script>
 <script>
 /* The reader panel on this page is js/reader-agent.js, mounted from the
    reader-agent host element above. The bridge status panel that
@@ -312,6 +319,12 @@ if(rtQueueHost&&window.JONE&&window.JONE.readerAgent&&window.JONE.readerAgent.mo
   var rtQueueApi=window.JONE.readerAgent.mountQueue(rtQueueHost,{onChanged:function(){loadReceptionTerminal();}});
   var rtQBtn=document.getElementById("rt-enroll-queue-refresh");
   if(rtQBtn)rtQBtn.addEventListener("click",function(){rtQueueApi&&rtQueueApi.refresh();});
+}
+var rtFaceQueueHost=document.getElementById("rt-face-queue");
+if(rtFaceQueueHost&&window.JONE&&window.JONE.faceVerification&&window.JONE.faceVerification.mountQueue){
+  var rtFaceQueueApi=window.JONE.faceVerification.mountQueue(rtFaceQueueHost,{onChanged:function(){loadReceptionTerminal();}});
+  var rtFaceQBtn=document.getElementById("rt-face-queue-refresh");
+  if(rtFaceQBtn)rtFaceQBtn.addEventListener("click",function(){rtFaceQueueApi&&rtFaceQueueApi.refresh();});
 }
 loadReceptionTerminal();
 })();

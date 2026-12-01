@@ -2,6 +2,7 @@
 from django.contrib import admin
 
 from .models import Payment, Refund
+from .schema_compat import refund_has_cancellation_request_column, safe_refund_queryset
 
 
 @admin.register(Payment)
@@ -36,6 +37,27 @@ class RefundAdmin(admin.ModelAdmin):
         "paystack_refund_reference", "customer_note", "merchant_note", "failure_reason",
         "submitted_at", "processed_at", "failed_at", "metadata", "created_at", "updated_at",
     )
+
+    def get_queryset(self, request):
+        return safe_refund_queryset(super().get_queryset(request))
+
+    def get_search_fields(self, request):
+        fields = list(super().get_search_fields(request))
+        if not refund_has_cancellation_request_column():
+            fields = [f for f in fields if not f.startswith("cancellation_request")]
+        return tuple(fields)
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if not refund_has_cancellation_request_column():
+            fields = [f for f in fields if f != "cancellation_request"]
+        return tuple(fields)
+
+    def get_exclude(self, request, obj=None):
+        excluded = list(super().get_exclude(request, obj) or [])
+        if not refund_has_cancellation_request_column() and "cancellation_request" not in excluded:
+            excluded.append("cancellation_request")
+        return tuple(excluded)
 
     def has_add_permission(self, request):
         return False

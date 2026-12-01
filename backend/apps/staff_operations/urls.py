@@ -39,6 +39,7 @@ urlpatterns = [
     path("attendance/", views.AttendanceRecordListView.as_view(), name="attendance"),
     path("attendance/clock/", views.AttendanceClockView.as_view(), name="attendance-clock"),
     path("face/enrollment/", views_face.FaceEnrollmentView.as_view(), name="face-enrollment"),
+    path("face/staff/<int:staff_id>/", views_face.StaffFaceEnrollmentManageView.as_view(), name="face-staff-manage"),
     path("face/enrollments/", views_face.FaceEnrollmentQueueView.as_view(), name="face-enrollment-queue"),
     path("face/enrollments/<int:pk>/<str:action>/", views_face.FaceEnrollmentActionView.as_view(), name="face-enrollment-action"),
     path("fingerprint/enrollment/", views_biometrics.FingerprintEnrollmentView.as_view(), name="fingerprint-enrollment"),

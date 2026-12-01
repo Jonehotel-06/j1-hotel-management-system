@@ -805,16 +805,19 @@
         : stateBody(icon, title, msg);
       if (icon || title) JONE.icons.inject(el);
     },
-    error(el, title, msg, colspan, showRetry = true) {
+    error(el, title, msg, colspan, showRetry = true, onRetry = null) {
       if (!el) return;
-      const retry = showRetry ? '<button class="btn btn-sm btn-outline" data-retry style="margin-top:0.75rem;">Try again</button>' : '';
+      const retry = showRetry ? '<button class="btn btn-sm btn-outline" type="button" data-retry style="margin-top:0.75rem;">Try again</button>' : '';
       const tbl = isTable(el);
       el.innerHTML = tbl
         ? '<tr><td colspan="' + (colspan || DATA.colCount(el)) + '">' + stateBody("alertTriangle", title, msg, retry) + '</td></tr>'
         : stateBody("alertTriangle", title, msg, retry);
       if (showRetry) {
         const btn = el.querySelector("[data-retry]");
-        if (btn) btn.addEventListener("click", () => { location.reload(); });
+        if (btn) btn.addEventListener("click", () => {
+          if (typeof onRetry === "function") onRetry();
+          else location.reload();
+        });
       }
     },
     // Wrap a list target: show loading, then either rows / empty / error.
