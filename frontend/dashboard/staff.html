@@ -108,8 +108,8 @@
   <div id="staff-tab-directory">
   <div class="filter-bar">
     <div class="field"><label class="field-label" for="q">Search</label><input class="input" id="q" placeholder="Name, code, email, phone"></div>
-    <div class="field"><label class="field-label" for="department-filter">Department</label><select class="select" id="department-filter"><option value="">All departments</option><option value="General Manager">General Manager</option><option value="Accountant">Accountant</option><option value="Admin Manager/Procurement">Admin Manager/Procurement</option><option value="Chefs">Chefs</option><option value="Kitchen Assistant">Kitchen Assistant</option><option value="Waiters/Waitresses">Waiters/Waitresses</option><option value="Porters">Porters</option><option value="Receptionist">Receptionist</option><option value="Housekeepers">Housekeepers</option><option value="Store Keeper">Store Keeper</option><option value="Security">Security</option></select></div>
-    <div class="field"><label class="field-label" for="role">Role</label><select class="select" id="role"><option value="">All staff</option><option value="GENERAL_MANAGER">General Manager</option><option value="ACCOUNTANT">Accountant</option><option value="PROCUREMENT_OFFICER">Admin Manager/Procurement</option><option value="CHEF">Chefs</option><option value="KITCHEN_ASSISTANT">Kitchen Assistant</option><option value="WAITER">Waiters/Waitresses</option><option value="PORTER">Porters</option><option value="RECEPTIONIST">Receptionist</option><option value="HOUSEKEEPING">Housekeepers</option><option value="STOREKEEPER">Store Keeper</option><option value="SECURITY">Security</option></select></div>
+    <div class="field"><label class="field-label" for="department-filter">Department</label><select class="select" id="department-filter"><option value="">All departments</option><option value="General Manager">General Manager</option><option value="Accountant">Accountant</option><option value="Admin Manager/Procurement">Admin Manager/Procurement</option><option value="Chefs">Chefs</option><option value="Kitchen Assistant">Kitchen Assistant</option><option value="Waiters/Waitresses">Waiters/Waitresses</option><option value="Porters">Porters</option><option value="Receptionist">Receptionist</option><option value="Housekeepers">Housekeepers</option><option value="Store Keeper">Store Keeper</option><option value="Security">Security</option><option value="Supervisor">Supervisor</option><option value="Laundry">Laundry</option></select></div>
+    <div class="field"><label class="field-label" for="role">Role</label><select class="select" id="role"><option value="">All staff</option><option value="GENERAL_MANAGER">General Manager</option><option value="ACCOUNTANT">Accountant</option><option value="PROCUREMENT_OFFICER">Admin Manager/Procurement</option><option value="CHEF">Chefs</option><option value="KITCHEN_ASSISTANT">Kitchen Assistant</option><option value="WAITER">Waiters/Waitresses</option><option value="PORTER">Porters</option><option value="RECEPTIONIST">Receptionist</option><option value="HOUSEKEEPING">Housekeepers</option><option value="STOREKEEPER">Store Keeper</option><option value="SECURITY">Security</option><option value="SUPERVISOR">Supervisor</option><option value="LAUNDRY">Laundry</option></select></div>
     <div class="field"><label class="field-label" for="active">Status</label><select class="select" id="active"><option value="">All statuses</option><option value="true">Active</option><option value="false">Inactive</option></select></div>
   </div>
   <p class="caption" style="margin:0.75rem 0 0;">This roster lists staff accounts. The Administrator is the hotel owner, not a staff member: the owner account is never offered for a shift, an attendance record, leave or a disciplinary case, and it is managed from the owner's own profile page.</p>
@@ -278,7 +278,7 @@
     if (page != null) state.page = Math.max(1, page);
     JONE.dashboard.DATA.loading(rows);
     try {
-      var params = { page: state.page, page_size: JONE.dashboard.pageSize(), role__in: "GENERAL_MANAGER,ACCOUNTANT,PROCUREMENT_OFFICER,CHEF,KITCHEN_ASSISTANT,WAITER,PORTER,RECEPTIONIST,HOUSEKEEPING,STOREKEEPER,SECURITY" };
+      var params = { page: state.page, page_size: JONE.dashboard.pageSize(), role__in: "GENERAL_MANAGER,ACCOUNTANT,PROCUREMENT_OFFICER,CHEF,KITCHEN_ASSISTANT,WAITER,PORTER,RECEPTIONIST,HOUSEKEEPING,STOREKEEPER,SECURITY,SUPERVISOR,LAUNDRY" };
       if (q && q.value.trim()) params.search = q.value.trim();
       if (role && role.value) params.role = role.value;
       if (active && active.value !== "") params.is_active = active.value;
@@ -394,6 +394,8 @@
         { value: "HOUSEKEEPING", label: "Housekeepers" },
         { value: "INVENTORY", label: "Store Keeper" },
         { value: "SECURITY", label: "Security" },
+        { value: "SUPERVISOR", label: "Supervisor" },
+        { value: "LAUNDRY", label: "Laundry" },
       ] },
       { name: "job_title", label: "Staff position / designation", type: "text", placeholder: "e.g. Receptionist, Chef, Kitchen Assistant, POS Cashier, Porter, Store Keeper", help: "Specific operational title within the approved department. POS Cashier is a designation under the Restaurant Waiter role." },
       { name: "employment_type", label: "Employment type", type: "select", options: [
@@ -420,7 +422,12 @@
         { value: "HOUSEKEEPING", label: "Housekeepers" },
         { value: "STOREKEEPER", label: "Store Keeper" },
         { value: "SECURITY", label: "Security" },
+        { value: "SUPERVISOR", label: "Supervisor" },
+        { value: "LAUNDRY", label: "Laundry" },
       ] },
+      /* Department membership and system permissions stay separate: selecting
+         the Supervisor department here never grants administrator rights —
+         capabilities come from the role matrix / user overrides only. */
       { name: "is_active", label: "Active account", type: "checkbox" },
       { name: "profile_image", label: "Profile photo", type: "imagefile",
         currentUrl: u ? u.profile_image_url : null, removeName: "remove_profile_image", maxMB: 5 },

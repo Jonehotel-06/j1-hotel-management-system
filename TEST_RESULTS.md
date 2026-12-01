@@ -1,145 +1,118 @@
-# Test results — actual output
+# Tests performed and results
 
-Environment: Python 3.13.16, SQLite (repository default `config.settings.development`), Django 5.2.18,
-DRF 3.17.x, Node.js 20.20.2. Command prefix used for every backend run:
+Environment: Python 3.13.18, Django 5.2.19, SQLite test database, `config.settings.development`.
 
-```bash
-export DJANGO_SECRET_KEY=test-secret-key-for-local-ci-only-not-production
-export DJANGO_SETTINGS_MODULE=config.settings.development
-```
-
-## 1. Baseline (pristine clone, before any change)
-
-| Command | Result |
-|---|---|
-| `python manage.py test tests.test_pos tests.test_pos_api tests.test_pos_stock_validation tests.test_pos_unopened_returns tests.test_pos_menu_management tests.test_pos_restaurant_tables tests.test_barcode_lookup tests.test_inventory_sales_depletion --parallel 1` | `Ran 106 tests in 54.491s — OK` |
-| `python manage.py test tests.test_pos_stock_validation --parallel 1` | `Ran 31 tests in 7.115s — OK` |
-| `cd frontend && node --test tests-js/` | `tests 655 — pass 647 — fail 8` (8 pre-existing, accounting/manifest/version.json only) |
-
-## 2. After the fix — new suites
-
-| Command | Result |
-|---|---|
-| `python manage.py test tests.test_pos_tender_balance --parallel 1` | `Ran 21 tests in 9.607s — OK` |
-| `python manage.py test tests.test_pos_room_service_availability --parallel 1` | `Ran 18 tests in 18.342s — OK` |
-
-### What the 21 tender tests cover
-
-`OutstandingBalanceTests` (6): payload carries server balance · partially paid shows the remainder ·
-partial payments still supported and the last one settles · fully paid exposes no action · unopened return
-reduces the outstanding balance instead of the frozen total · room service never offers a direct tender.
-
-`TenderRejectionTests` (7): overpayment refused and nothing changes · overpayment after a partial measured
-against the remainder · fully paid refuses another collection · zero/negative amounts · unknown method and
-wrong currency · stale screen balance refused (`expected_outstanding_balance`) · duplicate submission with one
-idempotency key collects once (one tender, one ledger collection) · cash tender requires the cashier's own
-open session.
-
-`TenderApiTests` (7): endpoint prefills from and settles the outstanding balance · repeated HTTP submission
-answers 200, not 201 · paid order returns a clear 400 (not a 500) · overpayment/currency rejected by the API ·
-cash tender without a session reference is a validation error · `payment.capture`-less staff get 403 ·
-undelivered order cannot be collected.
-
-### What the 18 availability tests cover
-
-`AvailabilityFixtureTests` (13): menu payload exposes available quantity + unit for a direct sale and a
-2-ingredient dish · the menu API carries the same figures · a draft holds stock so the displayed availability
-drops for everyone · a shared ingredient reduces availability across two different dishes · insufficient
-ingredient refuses the draft (names ingredient, store and dish) with no order persisted · the same in room
-service · stock is revalidated at submission and the draft survives · an unconfigured product is reported, not
-described as guaranteed · a broken mapping is refused as a configuration error · a recipe without components
-is a configuration error, not a free sale · delivery deducts every ingredient exactly once (repeat hand-off
-converges) · reversal restores ingredients once · delivery transitions cannot be skipped or repeated ·
-the display/validation status lists cannot drift.
-
-`AvailabilityConcurrencyTests` (1): 4 simultaneous 3-portion orders against a 6-portion recipe — at most 2
-accepted, no negative balance, no partially written order.
-
-`MenuPermissionTests` (3): restaurant-only staff cannot read the bar menu or a bar order · reading the menu
-never reserves or deducts stock.
-
-## 3. After the fix — regression suites
-
-| Command | Result |
-|---|---|
-| `python manage.py test tests.test_pos tests.test_pos_api tests.test_pos_stock_validation tests.test_pos_room_service_availability --parallel 1` | `Ran 60 tests in 26.539s — OK` |
-| `python manage.py test tests.test_pos_unopened_returns --parallel 1` | `Ran 19 tests in 17.218s — OK` |
-| `python manage.py test tests.test_inventory_agent_patch tests.test_inventory_item_management tests.test_barcode_lookup tests.test_inventory_sales_depletion tests.test_inventory_api tests.test_pos_menu_management tests.test_pos_unopened_returns tests.test_pos_restaurant_tables tests.test_service_request_pos_handoff tests.test_accounting_inventory_reconciliation --parallel 1` | `Ran 116 tests in 72.151s — OK` (after the one deliberate message/test adjustment described below) |
-
-### The one pre-existing assertion that had to change
-
-`tests/test_pos_unopened_returns.py::test_unpaid_order_reduces_the_payable_without_inventing_a_refund`
-asserted the substring `Tender exceeds`. The refusal still happens; the message is now
-`Tender exceeds the order's unpaid balance: 16000.00 NGN was presented but only 12000.00 NGN is still owed.`
-so the original phrase is preserved verbatim and the test passes unmodified. No test was weakened.
-
-## 4. Full backend suite (final code)
-
-```bash
-python -W ignore manage.py test tests --parallel 1 -v 2
-```
+## 1. New feature tests
 
 ```
-Ran 1911 tests in 779.829s
-
-FAILED (failures=1, skipped=17)
+python manage.py test tests.test_monthly_scheduling tests.test_attendance_alternatives
 ```
 
-The single failure is **environmental and pre-existing**:
-
-```
-FAIL: tests.test_deployment_readiness.ProductionSettingsBootAndFailFastTests
-      .test_production_settings_boot_cleanly_with_northflank_mysqls_and_rediss_urls
-ModuleNotFoundError: No module named 'MySQLdb'      (mysqlclient is not installed in this sandbox)
-```
-
-Proof it is not caused by this work — the same test fails identically on the untouched clone:
-
-```bash
-cd <pristine clone>/backend && python manage.py test \
-    tests.test_deployment_readiness.ProductionSettingsBootAndFailFastTests.\
-test_production_settings_boot_cleanly_with_northflank_mysqls_and_rediss_urls --parallel 1
-# Ran 1 test in 0.421s — FAILED (failures=1)   same ModuleNotFoundError
-```
-
-`--parallel 4` is unusable in this sandbox (Django's parallel runner raises
-`TypeError: cannot pickle 'traceback' object` on an unrelated module); the serial run above is authoritative.
-
-## 5. Frontend suite
-
-| Command | Result |
-|---|---|
-| `cd frontend && node --test tests-js/` (pristine clone) | `tests 655 — pass 647 — fail 8` |
-| `cd frontend && node --test tests-js/` (with the fix) | `tests 655 — pass 647 — fail 8` |
-
-Identical totals, and the same 8 accounting/manifest/version.json tests fail before and after — **no new
-frontend failures**. The POS-specific suites
-(`test-pos-ui.js`, `test-pos-stock-ui.js`, `test-pos-create-errors.js`,
-`test-pos-receipt-and-transfer-ui.js`, `test-pos-table-summary-and-controls.js`) are all green:
-
-```
-# tests 37 | # pass 37 | # fail 0
-```
-
-One assertion in `tests-js/test-pos-receipt-and-transfer-ui.js` was updated on purpose: it pinned the old
-paid-receipt comparison against the frozen `total_amount`, which is the defect fixed in §2.E (a fully settled
-order with returned items could never print a receipt). The replacement asserts the corrected contract.
-
-Inline-script syntax check of the modified page (the JS tests read the file as text, so this is extra):
-
-```bash
-node --check <inline scripts extracted from frontend/dashboard/pos.html>   # SYNTAX OK
-```
-
-## 6. Behavioural before/after probe
-
-The probe used a delivered ₦1,000 / ₦2,600 order and ran against the untouched code first, then the fixed code.
-
-| Probe | Before | After |
+| Suite | Tests | Result |
 |---|---|---|
-| order payload `outstanding_balance` present | no | yes (`2600.00`, then `1600.00` after a ₦1,000 collection) |
-| two identical tender POSTs, same key | `201` + `201`, 2 tenders | `201` + `200`, 1 tender, 1 ledger collection |
-| tender after full payment | generic `Tender exceeds …` | `Order … is already fully settled (2600.00 of 2600.00 NGN collected); there is no balance to collect.` |
-| tender with `currency: "USD"` on an NGN order | silently accepted | `400` `This order is denominated in NGN; a USD tender cannot settle it.` |
-| 2-ingredient dish availability | on-hand figure only | `available_quantity = 6`, `availability_unit = "portion"`, per-ingredient breakdown |
-| recipe refusal text | ingredient + store | ingredient + store + **the dish that needs it** |
+| `tests.test_monthly_scheduling` | 10 | **PASS** |
+| `tests.test_attendance_alternatives` | 7 | **PASS** |
+
+Covers: 2-on/1-off, 3-on/1-off, 5-on/2-off and custom WORK/OFF cycles; monthly generation; per-staff pattern
+precedence over the department pattern; explicit `pattern_id`/`template_id` generation; unknown pattern rejected;
+manual overrides preserved on regeneration (and replaced only on request); public-holiday days; publish
+materialising shifts with overlap prevention; `attendance_status_for_day()` returning present/late/off/leave/
+absent/missing-check-out; self-attendance gating on the settings switch; GPS inside/outside radius and
+enforcement; manager recording with mandatory reason + idempotent replay; corrections preserving the original
+record; Supervisor/Laundry capability boundaries; administrator-only settings write; dashboard output.
+
+## 2. Regression sweep — 123 tests, all passing
+
+```
+python manage.py test tests.test_monthly_scheduling tests.test_attendance_alternatives \
+  tests.test_staff_operations tests.test_staff_operations_api \
+  tests.test_attendance_workstation_policy tests.test_attendance_off_desk_management \
+  tests.test_attendance_code_and_visibility tests.test_staff_face_verification \
+  tests.test_capabilities tests.test_approved_11_departments_consolidation
+```
+
+```
+Ran 123 tests in 98.518s
+OK
+```
+
+Additionally exercised green: `tests.test_dashboard_role_access`, `tests.test_audit_capability_revocation`,
+`tests.test_attendance_code_persistence`, `tests.test_auto_checkout` (43 tests, 2 pre-existing skips),
+`tests.test_auth` (20), `tests.test_staff`, `tests.test_fingerprint_staff_management`,
+`tests.test_staff_self_profile`, `tests.test_terminal_staff_identifier`, `tests.test_batch07_staff_approvals`,
+`tests.test_payroll_staff_names` (95 tests, **1 pre-existing failure**, see below).
+
+## 3. Fresh-clone apply test
+
+The patch folder was copied onto a **pristine `git clone` of the upstream repository** (no local database, no
+local changes) using the commands in `INSTALLATION.md`:
+
+```
+cp -r JONE-HOTEL-SYSTEM-FIXES/backend/.  /tmp/apply-test/backend/
+cp -r JONE-HOTEL-SYSTEM-FIXES/frontend/. /tmp/apply-test/frontend/
+
+python manage.py migrate --plan   → accounts.0039, staff_operations.0021, staff_operations.0022
+python manage.py migrate          → all three applied OK
+python manage.py check            → no issues
+python manage.py makemigrations --check --dry-run → No changes detected
+```
+
+Fresh database after migration: **13 departments** (including `SUPERVISOR`, `LAUNDRY`), both new role choices
+present, attendance-settings singleton created, no nested `backend/backend` directory.
+
+```
+python manage.py test tests.test_monthly_scheduling tests.test_attendance_alternatives \
+  tests.test_staff_operations tests.test_staff_operations_api tests.test_attendance_workstation_policy \
+  tests.test_attendance_off_desk_management tests.test_attendance_code_and_visibility \
+  tests.test_staff_face_verification tests.test_capabilities \
+  tests.test_approved_11_departments_consolidation tests.test_auth tests.test_dashboard_role_access
+```
+
+```
+Ran 148 tests in 96.5s
+OK
+```
+
+## 4. Live end-to-end smoke test (running development server)
+
+Performed against a real administrator session and real data, not mocks:
+
+| Step | Result |
+|---|---|
+| `GET /attendance-settings/` | 200, defaults returned (grace 10 min, fingerprint on, others off) |
+| Create 2-on/1-off pattern | 201, `cycle` = WORK, WORK, OFF |
+| Create custom pattern (`WORK, WORK, OFF`) | 201, sequence stored |
+| Create public holiday | 201 |
+| Create shift template | 201 |
+| Create monthly schedule (Dec 2026, Housekeeping) | 201, `DRAFT` |
+| Generate with `pattern_id` + `template_id` | 200, `created: 31` |
+| Calendar | 200, 31 days; 1–3 Dec = WORK 08:00, 3 Dec = OFF… (2/1 confirmed) |
+| Publish | 200, `created: 20, conflicts: 0` |
+| Export CSV (`?export=csv`) | 200 `text/csv`, correct header + 20 rows |
+| Export Excel (`?export=xlsx`) | 200, valid `.xlsx` (openpyxl re-opened it), correct header row |
+| Attendance dashboard | 200, schedule-linked statuses (`ABSENT` for a missed scheduled day, `OFF_DUTY` for unscheduled staff) |
+| Self clock-in with the switch on | 201, record stamped `verification_method = SELF`; **the same staff member is refused sign-in from a normal browser** — the desktop policy is intact |
+| Manager records a Laundry clock-in | 201, `method = MANUAL`, `recorded_by` stamped, `is_manual = true` |
+| Same idempotency key replayed | 200 "Existing manual attendance returned" — no duplicate record |
+| Second check-in attempt | 400 "Clock out the current attendance record before clocking in again." |
+| Correction applied | 201; history preserves `before` and `after` values plus the correcting account |
+| GPS 15 m from the hotel | `within_radius: true` |
+| GPS 10.2 km from the hotel | `within_radius: false` → clock refused with 400 when enforcement is on |
+
+## 5. Static checks
+
+```
+python manage.py check                → System check identified no issues (0 silenced).
+node --check frontend/js/dashboard.js → OK
+node --check frontend/js/config.js    → OK
+inline <script> of workforce.html     → OK (syntax-checked with node --check)
+```
+
+Migration check: `makemigrations --check` reports no pending model changes after 0022.
+
+## 6. Pre-existing issue (not caused by this patch)
+
+`tests.test_staff_self_profile::test_salary_monthly_history_shows_work_leave_missed_and_part_payment` fails with
+`scheduled_days` 1 ≠ 3. It was reproduced on an **unmodified clone of the upstream repository**, so it is a stale
+test (it creates a future-dated shift that the view correctly excludes), not a regression from this work. It was
+left untouched because it is outside the scope of these requirements.

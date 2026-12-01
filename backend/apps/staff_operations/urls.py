@@ -4,10 +4,12 @@ from . import (
     payroll_adjustment_views,
     payroll_views,
     views,
+    views_attendance_alternatives,
     views_biometrics,
     views_bridge,
     views_face,
     views_reader_agent,
+    views_scheduling,
     views_self_profile,
 )
 
@@ -51,7 +53,26 @@ urlpatterns = [
     path("biometrics/bridge/capture/", views_bridge.BridgeReaderCaptureView.as_view(), name="biometrics-bridge-capture"),
     path("biometrics/bridge/submit/", views_bridge.BridgeReaderSubmitCaptureView.as_view(), name="biometrics-bridge-submit"),
     path("biometrics/bridge/devices/", views_bridge.BridgeReaderDevicesView.as_view(), name="biometrics-bridge-devices"),
+    # Literal attendance segments MUST precede the <str:reference> detail route.
+    path("attendance/manual/", views_attendance_alternatives.ManualAttendanceView.as_view(), name="attendance-manual"),
+    path("attendance/dashboard/", views_attendance_alternatives.AttendanceDashboardView.as_view(), name="attendance-dashboard"),
     path("attendance/<str:reference>/", views.AttendanceRecordDetailView.as_view(), name="attendance-detail"),
+    # --- Monthly scheduling (additive; existing shift routes untouched) ---
+    path("shift-patterns/", views_scheduling.ShiftPatternListCreateView.as_view(), name="shift-patterns"),
+    path("shift-patterns/<int:pk>/", views_scheduling.ShiftPatternDetailView.as_view(), name="shift-pattern-detail"),
+    path("public-holidays/", views_scheduling.PublicHolidayListCreateView.as_view(), name="public-holidays"),
+    path("monthly-schedules/", views_scheduling.MonthlyScheduleListCreateView.as_view(), name="monthly-schedules"),
+    path("monthly-schedules/<str:reference>/", views_scheduling.MonthlyScheduleDetailView.as_view(), name="monthly-schedule-detail"),
+    path("monthly-schedules/<str:reference>/generate/", views_scheduling.MonthlyScheduleGenerateView.as_view(), name="monthly-schedule-generate"),
+    path("monthly-schedules/<str:reference>/publish/", views_scheduling.MonthlySchedulePublishView.as_view(), name="monthly-schedule-publish"),
+    path("monthly-schedules/<str:reference>/calendar/", views_scheduling.MonthlyScheduleCalendarView.as_view(), name="monthly-schedule-calendar"),
+    path("monthly-schedules/<str:reference>/export/", views_scheduling.MonthlyScheduleExportView.as_view(), name="monthly-schedule-export"),
+    path("monthly-schedule-entries/<int:pk>/", views_scheduling.MonthlyScheduleEntryUpdateView.as_view(), name="monthly-schedule-entry"),
+    path("my-schedule/", views_scheduling.MyScheduleView.as_view(), name="my-schedule"),
+    # --- Alternative attendance (additive; existing clock route untouched) ---
+    path("attendance-settings/", views_attendance_alternatives.AttendanceSettingsView.as_view(), name="attendance-settings"),
+    path("attendance/<str:reference>/corrections/", views_attendance_alternatives.AttendanceCorrectionListView.as_view(), name="attendance-corrections"),
+    path("attendance/<str:reference>/correct/", views_attendance_alternatives.AttendanceCorrectionCreateView.as_view(), name="attendance-correct"),
     # --- J-ONE Reader Agent (native Windows capture component) --------------
     # Browser surface (existing JWT authentication): sessions, provisioning,
     # enrolment queue. No biometric result ever comes from the browser.

@@ -8,13 +8,19 @@ from django import forms
 from django.contrib import admin
 
 from .models import (
+    AttendanceCorrection,
     AttendanceEvent,
     AttendanceRecord,
+    AttendanceSettings,
     Department,
     LeaveRequest,
     LeaveRequestEvent,
+    MonthlySchedule,
+    MonthlyScheduleEntry,
+    PublicHoliday,
     ShiftAssignment,
     ShiftAssignmentEvent,
+    ShiftPattern,
     ShiftTemplate,
     StaffDisciplinaryRecord,
     StaffDocument,
@@ -153,3 +159,44 @@ class StaffPerformanceReviewAdmin(admin.ModelAdmin):
     list_display = ("staff", "reviewer", "period_start", "period_end", "rating", "status", "review_date")
     list_filter = ("status", "rating")
     search_fields = ("staff__user__email", "reviewer__email")
+
+
+@admin.register(ShiftPattern)
+class ShiftPatternAdmin(admin.ModelAdmin):
+    list_display = ("code", "name", "department", "mode", "work_days", "rest_days", "is_active")
+    list_filter = ("mode", "is_active", "department")
+    search_fields = ("code", "name")
+
+
+@admin.register(PublicHoliday)
+class PublicHolidayAdmin(admin.ModelAdmin):
+    list_display = ("date", "name", "is_active")
+    list_filter = ("is_active",)
+    search_fields = ("name",)
+
+
+@admin.register(MonthlySchedule)
+class MonthlyScheduleAdmin(admin.ModelAdmin):
+    list_display = ("reference", "year", "month", "department", "status", "published_at")
+    list_filter = ("status", "department", "year")
+    search_fields = ("reference", "title")
+    date_hierarchy = "created_at"
+
+
+@admin.register(MonthlyScheduleEntry)
+class MonthlyScheduleEntryAdmin(admin.ModelAdmin):
+    list_display = ("schedule", "staff", "date", "day_type", "is_manual_override")
+    list_filter = ("day_type", "is_manual_override")
+    search_fields = ("staff__email",)
+    date_hierarchy = "date"
+
+
+@admin.register(AttendanceSettings)
+class AttendanceSettingsAdmin(admin.ModelAdmin):
+    list_display = ("enable_fingerprint", "enable_face", "enable_self_attendance", "enable_gps", "grace_period_minutes")
+
+
+@admin.register(AttendanceCorrection)
+class AttendanceCorrectionAdmin(ReadOnlyAdmin):
+    list_display = ("reference", "record", "staff", "corrected_by", "status", "created_at")
+    list_filter = ("status",)

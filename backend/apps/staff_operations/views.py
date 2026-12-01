@@ -286,6 +286,16 @@ class StaffProfileListCreateView(APIView):
                     if data["default_shift_template"]
                     else None
                 )
+            if "shift_pattern" in data:
+                from .models import ShiftPattern
+                try:
+                    pattern_pk = int(data["shift_pattern"]) if data["shift_pattern"] not in (None, "") else None
+                except (TypeError, ValueError):
+                    raise DRFValidationError({"shift_pattern": ["Choose an active shift pattern."]})
+                pattern = ShiftPattern.objects.filter(pk=pattern_pk, is_active=True).first() if pattern_pk else None
+                if pattern_pk and pattern is None:
+                    raise DRFValidationError({"shift_pattern": ["Choose an active shift pattern."]})
+                profile.shift_pattern = pattern
             if "assigned_workstation" in data:
                 profile.assigned_workstation = (
                     Workstation.objects.filter(pk=data["assigned_workstation"]).first()
@@ -377,6 +387,19 @@ class StaffProfileDetailView(APIView):
             raise NotFound("Staff profile not found.")
         user = profile.user
         payload = request.data.copy()
+        # ``shift_pattern`` is a model FK id; validate it against active patterns
+        # rather than letting a raw integer reach the ModelSerializer.
+        if "shift_pattern" in payload:
+            from .models import ShiftPattern
+            raw_pattern = payload.get("shift_pattern")
+            try:
+                pattern_pk = int(raw_pattern) if raw_pattern not in (None, "") else None
+            except (TypeError, ValueError):
+                raise DRFValidationError({"shift_pattern": "Choose an active shift pattern."})
+            pattern_obj = ShiftPattern.objects.filter(pk=pattern_pk, is_active=True).first() if pattern_pk else None
+            if pattern_pk and pattern_obj is None:
+                raise DRFValidationError({"shift_pattern": "Choose an active shift pattern."})
+            payload["shift_pattern"] = pattern_obj.pk if pattern_obj else None
         new_role = user.role
         role_changed = False
         if "role" in request.data:
@@ -531,6 +554,18 @@ class AttendanceRecordListView(APIView):
             queryset = queryset.filter(staff_id=staff_id)
         if status_value := request.query_params.get("status"): queryset = queryset.filter(status=status_value)
         if business_date := request.query_params.get("business_date"): queryset = queryset.filter(business_date=business_date)
+        if method_value := request.query_params.get("verification_method"): queryset = queryset.filter(verification_method=method_value.upper())
+        if department_value := request.query_params.get("department"):
+            # Department is resolved from the staff profile/role, never trusted blindly.
+            from apps.accounts.departments import department_for_user
+            matching_ids = [u.pk for u in User.objects.filter(is_active=True) if department_for_user(u) == department_value]
+            queryset = queryset.filter(staff_id__in=matching_ids)
+        if month_value := request.query_params.get("month"):
+            try:
+                _y, _m = (int(x) for x in str(month_value).split("-"))
+                queryset = queryset.filter(business_date__year=_y, business_date__month=_m)
+            except (ValueError, TypeError):
+                raise ValidationError({"month": "Use YYYY-MM."})
         for param, lookup in (("date_from", "business_date__gte"), ("date_to", "business_date__lte")):
             if value := request.query_params.get(param):
                 try:
@@ -616,11 +651,34 @@ def _assert_reception_workstation(request):
 class AttendanceClockView(APIView):
     permission_classes = [HasCapability]; required_capability = "attendance.clock"
     def post(self, request):
-        _assert_reception_workstation(request)
+        # Centralised attendance settings decide whether self-attendance from a
+        # personal device is allowed. When enabled, the Receptionist Desktop
+        # rule is bypassed for the caller's OWN clock (identity is still the
+        # authenticated account — nobody can clock anyone else in). When
+        # disabled, the original desktop rule applies unchanged.
+        from .models import AttendanceSettings
+        from .services import attendance_alternatives_service as _alt
+
+        _settings = AttendanceSettings.get_settings()
+        _self_allowed = bool(_settings.enable_self_attendance)
+        if not _self_allowed:
+            _assert_reception_workstation(request)
         serializer = AttendanceClockSerializer(data=request.data); serializer.is_valid(raise_exception=True); data = serializer.validated_data
         probe = request.data.get("face_probe")
         fingerprint_probe = request.data.get("fingerprint_probe")
         manual_reason = str(request.data.get("manual_override_reason") or "")
+        # GPS evidence (optional; enforced only when the admin turns on
+        # enforce_gps_radius). The position is recorded, never treated as
+        # proof of presence.
+        _gps = {"latitude": request.data.get("latitude"), "longitude": request.data.get("longitude"),
+                "accuracy": request.data.get("accuracy")}
+        _gps_result = None
+        if _gps["latitude"] is not None and _gps["longitude"] is not None:
+            if not _settings.enable_gps:
+                raise ValidationError({"latitude": "GPS attendance is disabled in Attendance settings."})
+            _gps_result = _alt.verify_gps(latitude=_gps["latitude"], longitude=_gps["longitude"], accuracy=_gps["accuracy"])
+            if _settings.enforce_gps_radius and _gps_result.get("within_radius") is False:
+                raise ValidationError({"latitude": "You are outside the approved hotel attendance area, so attendance was not recorded."})
         
         # 1. Fingerprint verification check
         if fingerprint_service.fingerprint_verification_required() or fingerprint_probe is not None:
@@ -645,7 +703,25 @@ class AttendanceClockView(APIView):
                 raise FaceVerificationFailedError(detail=f"Facial verification did not pass ({outcome}); attendance was not recorded.")
         record, created = clock_attendance(staff=request.user, action=data["action"], actor=request.user,
                                            idempotency_key=data["idempotency_key"], shift_reference=data.get("shift_reference", ""))
-        log_action(actor=request.user, action=f"ATTENDANCE_{data['action']}", instance=record, request=request, metadata={"reference": record.reference, "created": created})
+        # Stamp the verification method + GPS evidence (additive; legacy
+        # terminal records keep their blank method).
+        _method = "FINGERPRINT" if fingerprint_probe is not None else ("FACE" if probe is not None else ("GPS" if _gps_result is not None else ("SELF" if _self_allowed else "")))
+        _updates = []
+        if _method and not record.verification_method:
+            record.verification_method = _method; _updates.append("verification_method")
+        if _gps_result is not None and data["action"] == "CLOCK_IN":
+            try:
+                from decimal import Decimal as _Dec
+                record.gps_latitude = _Dec(str(_gps["latitude"])); record.gps_longitude = _Dec(str(_gps["longitude"]))
+                if _gps["accuracy"] is not None:
+                    record.gps_accuracy_meters = int(float(_gps["accuracy"]))
+                record.location_within_radius = _gps_result.get("within_radius")
+                _updates.extend(["gps_latitude", "gps_longitude", "gps_accuracy_meters", "location_within_radius"])
+            except Exception:
+                pass
+        if _updates:
+            record.save(update_fields=[*_updates, "updated_at"])
+        log_action(actor=request.user, action=f"ATTENDANCE_{data['action']}", instance=record, request=request, metadata={"reference": record.reference, "created": created, "method": _method or "TERMINAL"})
         record = _attendance_or_404(request, record.reference, detail=True)
         return success_response(AttendanceRecordDetailSerializer(record).data,
                                 message="Attendance action recorded." if created else "Existing attendance action returned.",

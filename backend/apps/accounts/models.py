@@ -39,9 +39,11 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel):
     class Role(models.TextChoices):
         # Existing roles stay byte-for-byte compatible with current JWT/API
         # contracts and historical audit/migration rows. Active staff creation
-        # and assignment offer ONLY the 11 approved staff roles (plus ADMIN for
+        # and assignment offer ONLY the 13 approved staff roles (plus ADMIN for
         # the hotel owner/superuser and GUEST for public customer accounts); see
-        # ``apps.accounts.departments``.
+        # ``apps.accounts.departments``. The 11 original departments are
+        # preserved unchanged; SUPERVISOR and LAUNDRY were added for hotel
+        # operations (monthly scheduling / attendance upgrade).
         ADMIN = "ADMIN", "Hotel Owner / Administrator"
         MANAGER = "MANAGER", "Manager"  # retired title → GENERAL_MANAGER
         RECEPTIONIST = "RECEPTIONIST", "Receptionist"
@@ -70,6 +72,10 @@ class User(AbstractBaseUser, PermissionsMixin, TimeStampedModel):
         STOREKEEPER = "STOREKEEPER", "Store Keeper"
         PORTER = "PORTER", "Porters"
         KITCHEN_ASSISTANT = "KITCHEN_ASSISTANT", "Kitchen Assistant"
+        # Added for hotel operations: Supervisor (departmental oversight only —
+        # never administrator privileges) and Laundry (operational staff).
+        SUPERVISOR = "SUPERVISOR", "Supervisor"
+        LAUNDRY = "LAUNDRY", "Laundry"
         GUEST = "GUEST", "Guest"
 
     email = models.EmailField(unique=True, db_index=True)
@@ -170,6 +176,8 @@ class Workstation(TimeStampedModel):
         HOUSEKEEPING = "HOUSEKEEPING", "Housekeepers"
         INVENTORY = "INVENTORY", "Store Keeper"
         SECURITY = "SECURITY", "Security"
+        SUPERVISOR = "SUPERVISOR", "Supervisor"
+        LAUNDRY = "LAUNDRY", "Laundry"
 
     reference = models.CharField(
         max_length=48,

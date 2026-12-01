@@ -4,9 +4,10 @@ from rest_framework import serializers
 from apps.core.storage import absolute_media_url
 
 from .models import (
-    AttendanceEvent, AttendanceRecord, Department, LeaveRequest, LeaveRequestEvent, PayrollEvent, PayrollLine,
-    PayrollPeriod, ShiftAssignment, ShiftAssignmentEvent, ShiftTemplate, StaffCompensation,
-    StaffDisciplinaryRecord, StaffDocument, StaffPerformanceReview, StaffProfile,
+    AttendanceCorrection, AttendanceEvent, AttendanceRecord, AttendanceSettings, Department, LeaveRequest,
+    LeaveRequestEvent, MonthlySchedule, MonthlyScheduleEntry, PayrollEvent, PayrollLine,
+    PayrollPeriod, PublicHoliday, ShiftAssignment, ShiftAssignmentEvent, ShiftPattern, ShiftTemplate,
+    StaffCompensation, StaffDisciplinaryRecord, StaffDocument, StaffPerformanceReview, StaffProfile,
 )
 
 
@@ -123,6 +124,8 @@ class StaffProfileSerializer(serializers.ModelSerializer):
     department_name = serializers.SerializerMethodField()
     reporting_manager_name = serializers.CharField(source="reporting_manager.full_name", read_only=True, allow_null=True)
     default_shift_template_name = serializers.CharField(source="default_shift_template.name", read_only=True, allow_null=True)
+    shift_pattern_name = serializers.CharField(source="shift_pattern.name", read_only=True, allow_null=True)
+    shift_pattern_code = serializers.CharField(source="shift_pattern.code", read_only=True, allow_null=True)
     assigned_workstation_name = serializers.CharField(source="assigned_workstation.name", read_only=True, allow_null=True)
     fingerprint_status = serializers.SerializerMethodField()
     attendance_status = serializers.SerializerMethodField()
@@ -138,6 +141,7 @@ class StaffProfileSerializer(serializers.ModelSerializer):
             "probation_status", "probation_end_date",
             "reporting_manager", "reporting_manager_name",
             "work_location", "default_shift_template", "default_shift_template_name",
+            "shift_pattern", "shift_pattern_name", "shift_pattern_code",
             "assigned_workstation", "assigned_workstation_name",
             "job_description", "employment_end_date", "employment_end_reason",
             "date_of_birth", "gender", "residential_address",
@@ -152,7 +156,8 @@ class StaffProfileSerializer(serializers.ModelSerializer):
             "phone", "role", "role_label", "is_active", "must_change_password",
             "last_login", "date_joined", "profile_image_url",
             "employee_code", "department_name", "reporting_manager_name",
-            "default_shift_template_name", "assigned_workstation_name",
+            "default_shift_template_name", "shift_pattern_name", "shift_pattern_code",
+            "assigned_workstation_name",
             "fingerprint_status", "attendance_status", "created_at", "updated_at",
         ]
 
@@ -256,6 +261,7 @@ class StaffProfileCreateSerializer(serializers.Serializer):
     reporting_manager = serializers.IntegerField(required=False, allow_null=True)
     work_location = serializers.CharField(required=False, allow_blank=True, max_length=120)
     default_shift_template = serializers.IntegerField(required=False, allow_null=True)
+    shift_pattern = serializers.IntegerField(required=False, allow_null=True)
     assigned_workstation = serializers.IntegerField(required=False, allow_null=True)
     job_description = serializers.CharField(required=False, allow_blank=True, max_length=5000)
     date_of_birth = serializers.DateField(required=False, allow_null=True)
@@ -474,11 +480,27 @@ class AttendanceRecordListSerializer(serializers.ModelSerializer):
     staff_name = serializers.CharField(source="staff.full_name", read_only=True)
     shift_reference = serializers.CharField(source="shift.reference", read_only=True, allow_null=True)
 
+    attendance_status = serializers.SerializerMethodField()
+    recorded_by_email = serializers.EmailField(source="recorded_by.email", read_only=True, allow_null=True)
+
+    def get_attendance_status(self, obj):
+        from .services.monthly_schedule_service import attendance_status_for_day
+        from .models import AttendanceSettings
+
+        try:
+            grace = AttendanceSettings.get_settings().grace_period_minutes
+        except Exception:
+            grace = 10
+        result = attendance_status_for_day(staff=obj.staff, day=obj.business_date, grace_minutes=grace)
+        return result.get("status", "")
+
     class Meta:
         model = AttendanceRecord
         fields = [
             "reference", "staff", "staff_email", "staff_name", "shift_reference", "business_date", "status", "arrival_classification", "late_minutes",
             "clock_in_at", "clock_out_at", "active_break_started_at", "accumulated_break_minutes", "worked_minutes", "last_event_at",
+            "verification_method", "recorded_by_email", "is_manual", "gps_latitude", "gps_longitude",
+            "gps_accuracy_meters", "location_within_radius", "attendance_status",
         ]
         read_only_fields = fields
 
@@ -567,3 +589,141 @@ class StaffPerformanceReviewSerializer(serializers.ModelSerializer):
         if start and end and end < start:
             raise serializers.ValidationError({"period_end": "Review period must end on or after it starts."})
         return attrs
+
+
+# ---------------------------------------------------------------------------
+# Monthly scheduling + alternative attendance (additive)
+# ---------------------------------------------------------------------------
+
+class ShiftPatternSerializer(serializers.ModelSerializer):
+    default_template_code = serializers.CharField(source="default_template.code", read_only=True, allow_null=True)
+
+    class Meta:
+        model = ShiftPattern
+        fields = [
+            "id", "code", "name", "department", "mode", "work_days", "rest_days",
+            "custom_sequence", "default_template", "default_template_code", "start_offset",
+            "is_active", "notes", "created_at", "updated_at",
+        ]
+        read_only_fields = ["id", "default_template_code", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        mode = attrs.get("mode", getattr(self.instance, "mode", ShiftPattern.Mode.SIMPLE))
+        if mode == ShiftPattern.Mode.CUSTOM:
+            seq = attrs.get("custom_sequence", getattr(self.instance, "custom_sequence", []) or [])
+            if not isinstance(seq, list) or not seq:
+                raise serializers.ValidationError({"custom_sequence": "Custom patterns need a WORK/OFF sequence, e.g. [\"WORK\", \"WORK\", \"OFF\"]."})
+            if len(seq) > 31:
+                raise serializers.ValidationError({"custom_sequence": "Custom sequence cannot exceed 31 days."})
+            for token in seq:
+                if str(token).upper() not in ("WORK", "OFF", "W", "O"):
+                    raise serializers.ValidationError({"custom_sequence": "Each entry must be WORK or OFF."})
+        else:
+            work = attrs.get("work_days", getattr(self.instance, "work_days", 5))
+            rest = attrs.get("rest_days", getattr(self.instance, "rest_days", 2))
+            if int(work or 0) < 1:
+                raise serializers.ValidationError({"work_days": "Work days must be at least 1."})
+        return attrs
+
+
+class PublicHolidaySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PublicHoliday
+        fields = ["id", "date", "name", "is_active", "created_at", "updated_at"]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class MonthlyScheduleSerializer(serializers.ModelSerializer):
+    created_by_email = serializers.EmailField(source="created_by.email", read_only=True, allow_null=True)
+    published_by_email = serializers.EmailField(source="published_by.email", read_only=True, allow_null=True)
+    entry_count = serializers.SerializerMethodField()
+    work_day_count = serializers.SerializerMethodField()
+
+    def get_entry_count(self, obj):
+        return obj.entries.count()
+
+    def get_work_day_count(self, obj):
+        return obj.entries.filter(day_type=MonthlyScheduleEntry.DayType.WORK).count()
+
+    class Meta:
+        model = MonthlySchedule
+        fields = [
+            "id", "reference", "title", "year", "month", "department", "status",
+            "created_by_email", "published_by_email", "published_at", "notes",
+            "entry_count", "work_day_count", "created_at", "updated_at",
+        ]
+        read_only_fields = ["id", "reference", "status", "created_by_email", "published_by_email", "published_at",
+                            "entry_count", "work_day_count", "created_at", "updated_at"]
+
+
+class MonthlyScheduleEntrySerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.full_name", read_only=True)
+    staff_email = serializers.EmailField(source="staff.email", read_only=True)
+    template_code = serializers.CharField(source="template.code", read_only=True, allow_null=True)
+    pattern_code = serializers.CharField(source="pattern.code", read_only=True, allow_null=True)
+    shift_reference = serializers.CharField(source="shift_assignment.reference", read_only=True, allow_null=True)
+
+    class Meta:
+        model = MonthlyScheduleEntry
+        fields = [
+            "id", "schedule", "staff", "staff_name", "staff_email", "date", "day_type",
+            "template", "template_code", "pattern", "pattern_code", "start_time", "end_time",
+            "department", "is_manual_override", "shift_reference", "notes", "created_at", "updated_at",
+        ]
+        read_only_fields = ["id", "schedule", "staff_name", "staff_email", "template_code", "pattern_code",
+                            "shift_reference", "created_at", "updated_at"]
+
+
+class MonthlyScheduleGenerateSerializer(serializers.Serializer):
+    staff_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, allow_null=True)
+    overwrite_manual = serializers.BooleanField(required=False, default=False)
+    # Manager-chosen cycle and shift type for this generation run.
+    pattern_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    template_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+
+
+class MonthlyScheduleEntryUpdateSerializer(serializers.Serializer):
+    day_type = serializers.ChoiceField(choices=MonthlyScheduleEntry.DayType.choices, required=False)
+    template_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    start_time = serializers.TimeField(required=False, allow_null=True)
+    end_time = serializers.TimeField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=2000)
+
+
+class AttendanceSettingsSerializer(serializers.ModelSerializer):
+    updated_by_email = serializers.EmailField(source="updated_by.email", read_only=True, allow_null=True)
+
+    class Meta:
+        model = AttendanceSettings
+        fields = [
+            "enable_fingerprint", "enable_face", "enable_self_attendance", "enable_gps",
+            "enforce_gps_radius", "enable_manager_record", "hotel_latitude", "hotel_longitude",
+            "gps_radius_meters", "grace_period_minutes", "updated_by_email", "updated_at",
+        ]
+        read_only_fields = ["updated_by_email", "updated_at"]
+
+
+class ManualAttendanceSerializer(serializers.Serializer):
+    staff_id = serializers.IntegerField(min_value=1)
+    action = serializers.ChoiceField(choices=["CLOCK_IN", "CLOCK_OUT"])
+    occurred_at = serializers.DateTimeField()
+    reason = serializers.CharField(min_length=10, max_length=2000)
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=128)
+
+
+class AttendanceCorrectionSerializer(serializers.ModelSerializer):
+    staff_name = serializers.CharField(source="staff.full_name", read_only=True)
+    corrected_by_email = serializers.EmailField(source="corrected_by.email", read_only=True, allow_null=True)
+
+    class Meta:
+        model = AttendanceCorrection
+        fields = ["id", "reference", "record", "staff", "staff_name", "corrected_by_email",
+                  "reason", "before", "after", "status", "created_at"]
+        read_only_fields = fields
+
+
+class AttendanceCorrectionCreateSerializer(serializers.Serializer):
+    clock_in_at = serializers.DateTimeField(required=False, allow_null=True)
+    clock_out_at = serializers.DateTimeField(required=False, allow_null=True)
+    business_date = serializers.DateField(required=False, allow_null=True)
+    reason = serializers.CharField(min_length=10, max_length=2000)

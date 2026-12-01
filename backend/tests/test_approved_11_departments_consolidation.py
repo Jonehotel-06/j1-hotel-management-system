@@ -1,4 +1,9 @@
-"""End-to-end verification of the 11-department / 11-staff-role consolidation."""
+"""End-to-end verification of the approved department / staff-role consolidation.
+
+Originally 11 departments; Supervisor + Laundry were added for hotel
+operations (monthly scheduling / attendance upgrade), so the approved set is
+now 13. The original 11 are preserved unchanged and in order.
+"""
 from importlib import import_module
 
 from django.apps import apps as django_apps
@@ -36,6 +41,8 @@ APPROVED_11_LABELS = [
     "Housekeepers",
     "Store Keeper",
     "Security",
+    "Supervisor",
+    "Laundry",
 ]
 
 
@@ -44,14 +51,14 @@ class ApprovedElevenDepartmentsAndRolesTests(BaseAPITestCase):
         super().setUp()
         self.admin = make_staff("cons-admin@staff.dev", role=User.Role.ADMIN)
 
-    def test_exact_eleven_approved_departments_and_eleven_staff_roles(self):
+    def test_exact_thirteen_approved_departments_and_thirteen_staff_roles(self):
         operational_ws_choices = [
             (code, label)
             for code, label in Workstation.Department.choices
             if code != Workstation.Department.SHARED
         ]
         self.assertEqual([label for _code, label in operational_ws_choices], APPROVED_11_LABELS)
-        self.assertEqual(len(DEPARTMENT_ROLES), 11)
+        self.assertEqual(len(DEPARTMENT_ROLES), 13)
         self.assertEqual(GLOBAL_ROLES, frozenset({User.Role.ADMIN}))
         self.assertEqual(
             ASSIGNABLE_ROLES,
@@ -66,7 +73,7 @@ class ApprovedElevenDepartmentsAndRolesTests(BaseAPITestCase):
         self.assertIn("KITCHEN_ASSISTANT", StockDepartment.values)
         self.assertIn("SECURITY", StockDepartment.values)
 
-    def test_department_registry_and_permission_matrix_expose_only_approved_eleven(self):
+    def test_department_registry_and_permission_matrix_expose_only_approved_thirteen(self):
         self.auth(self.admin)
         dept_resp = self.client.get("/api/admin/staff-operations/departments/")
         self.assertEqual(dept_resp.status_code, 200, dept_resp.content)

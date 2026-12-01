@@ -282,6 +282,18 @@ ROLE_CAPABILITY_CODES = {
     }),
     "PORTER": frozenset({"guest_request.manage", "attendance.clock", "leave.request"}),
     "KITCHEN_ASSISTANT": frozenset({"kitchen.queue.view", "kitchen.ticket.manage", "attendance.clock", "leave.request"}),
+    # Supervisor: departmental oversight only. May view staff records, monitor
+    # attendance and record authorised manual attendance (attendance.manage),
+    # and clock their own attendance. Deliberately NO shift.manage (managers
+    # publish schedules), NO staff.manage / account.manage, NO payroll,
+    # NO leave.approve and NO sensitive approvals — department assignment
+    # never grants administrator privileges. Extra authority is only ever an
+    # explicit per-user grant by an administrator.
+    "SUPERVISOR": frozenset({
+        "staff.view", "attendance.clock", "attendance.manage", "leave.request",
+    }),
+    # Laundry: operational staff — own attendance and leave requests only.
+    "LAUNDRY": frozenset({"guest_request.manage", "attendance.clock", "leave.request"}),
     "GUEST": frozenset(),
 }
 

@@ -18,6 +18,53 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/favicon/apple-touch-icon-180.png">
   <style>
     .op-tabs{display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1rem}.op-tabs .is-active{background:var(--color-primary);color:var(--color-primary-ink);border-color:var(--color-primary)}
+    /* Monthly scheduling + attendance-board surfaces (scoped to this page). */
+    .wf-tools{display:block}
+    .wf-toolsbar{display:flex;flex-wrap:wrap;gap:.6rem;align-items:flex-end;margin-bottom:.9rem}
+    .wf-toolsfield{display:flex;flex-direction:column;gap:.25rem;min-width:10rem}
+    .wf-toolsfield-actions{flex-direction:row;flex-wrap:wrap;gap:.4rem;align-items:flex-end}
+    .wf-tools-split{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:1rem;align-items:start}
+    @media(max-width:980px){.wf-tools-split{grid-template-columns:1fr}}
+    .wf-ms-state{display:flex;flex-direction:column;gap:.15rem;padding:.7rem .85rem;margin-bottom:.9rem;border:1px solid var(--color-border);border-radius:var(--radius-sm);background:var(--color-surface-alt)}
+    .wf-ms-state.is-published{border-color:var(--color-success);background:var(--color-success-bg)}
+    .wf-ms-state.is-draft{border-color:var(--color-warning);background:var(--color-warning-bg)}
+    .wf-legend{display:flex;flex-wrap:wrap;gap:.4rem 1rem;margin:0 0 1rem;font-size:var(--fs-xs);color:var(--color-text-muted)}
+    .wf-legend span{display:inline-flex;align-items:center;gap:.35rem}
+    .wf-dot{width:11px;height:11px;border-radius:3px;display:inline-block;border:1px solid var(--color-border-strong)}
+    .wf-dot.is-work{background:var(--color-success-bg)}.wf-dot.is-off{background:var(--color-surface-deep)}
+    .wf-dot.is-leave{background:var(--color-info-bg)}.wf-dot.is-holiday{background:var(--color-warning-bg)}
+    .wf-dot.is-manual{background:var(--color-danger-bg)}
+    .wf-cal-head{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;margin-bottom:.6rem}
+    .wf-cal-head h3{font-size:var(--fs-md);margin:0}
+    .wf-cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+    .wf-cal-dow{font-size:.65rem;letter-spacing:.06em;text-transform:uppercase;color:var(--color-text-muted);padding:.15rem .3rem}
+    .wf-cal-cell{min-height:74px;border:1px solid var(--color-border);border-radius:var(--radius-sm);padding:.3rem;background:var(--color-surface);display:flex;flex-direction:column;gap:.15rem;text-align:left;font:inherit;color:inherit;cursor:pointer;overflow:hidden}
+    .wf-cal-cell.is-blank{visibility:hidden;border:0;background:none;cursor:default}
+    .wf-cal-cell:hover{border-color:var(--color-border-strong)}
+    .wf-cal-cell:focus-visible{outline:2px solid var(--color-accent);outline-offset:1px}
+    .wf-cal-cell.is-today{border-color:var(--color-accent);box-shadow:inset 0 0 0 1px var(--color-accent)}
+    .wf-cal-day{font-size:var(--fs-xs);font-weight:700;color:var(--color-text-muted);display:flex;justify-content:space-between;gap:.25rem}
+    .wf-cal-day em{font-style:normal;font-weight:600;font-size:.62rem;color:var(--color-text-muted)}
+    .wf-cal-cell .wf-chip{display:block;font-size:.62rem;line-height:1.25;padding:.05rem .2rem;border-radius:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .wf-chip.is-work{background:var(--color-success-bg);color:var(--color-success)}
+    .wf-chip.is-off{background:var(--color-surface-deep);color:var(--color-text-muted)}
+    .wf-chip.is-leave{background:var(--color-info-bg);color:var(--color-info)}
+    .wf-chip.is-holiday{background:var(--color-warning-bg);color:var(--color-warning)}
+    .wf-chip.is-manual{outline:1px dashed var(--color-danger);outline-offset:-1px}
+    .wf-cal-more{font-size:.62rem;color:var(--color-text-muted)}
+    .wf-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.6rem;margin-bottom:.9rem}
+    .wf-kpi{border:1px solid var(--color-border);border-radius:var(--radius-sm);background:var(--color-surface);padding:.55rem .7rem;display:flex;flex-direction:column;gap:.1rem}
+    .wf-kpi strong{font-size:var(--fs-lg)}
+    .wf-toggle-list{display:flex;flex-direction:column;gap:.55rem}
+    .wf-toggle{display:flex;gap:.6rem;align-items:flex-start;padding:.5rem .6rem;border:1px solid var(--color-border);border-radius:var(--radius-sm);background:var(--color-surface);cursor:pointer}
+    .wf-toggle input{margin-top:.2rem;width:auto;flex:0 0 auto}
+    .wf-toggle > span{display:flex;flex-direction:column;gap:.15rem}
+    .wf-settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.7rem}
+    .wf-ms-counts{display:flex;gap:.75rem;flex-wrap:wrap;font-size:var(--fs-xs);color:var(--color-text-muted)}
+    .wf-day-list{display:flex;flex-direction:column;gap:.35rem;max-height:18rem;overflow:auto}
+    .wf-day-row{display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.35rem .45rem;border:1px solid var(--color-border);border-radius:var(--radius-sm);background:var(--color-surface)}
+    .wf-day-row small{display:block;color:var(--color-text-muted)}
+    @media(max-width:700px){.wf-cal-cell{min-height:58px}.wf-toolsfield{min-width:8rem;flex:1 1 45%}}
     .wf-summary{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.85rem 1rem;margin-bottom:1rem;border:1px solid var(--color-border);border-radius:var(--radius-sm);background:var(--color-surface-alt)}
     .wf-summary p{margin:.2rem 0 0}.wf-summary-actions{display:flex;gap:.5rem;flex-wrap:wrap;justify-content:flex-end}.split-panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem}@media(max-width:900px){.split-panels{grid-template-columns:1fr}.wf-summary{align-items:flex-start;flex-direction:column}.wf-summary-actions{justify-content:flex-start}}
   </style>
@@ -62,7 +109,11 @@
     <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-wf-tab="reception-terminal" data-wf-desk-terminal hidden>Reception Biometric Terminal</button>
     <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-wf-tab="leave">Leave</button>
     <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-wf-tab="payslips">My salary</button>
-    <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-wf-tab="shifts" data-wf-manager hidden>Schedules</button>
+    <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-wf-tab="schedule" data-wf-manager hidden>Monthly schedule</button>
+    <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-wf-tab="attendance-board" data-wf-manager hidden>Attendance dashboard</button>
+    <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-wf-tab="my-schedule">My schedule</button>
+    <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-wf-tab="shifts" data-wf-manager hidden>Daily shifts</button>
+    <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-wf-tab="settings" data-wf-manager hidden>Attendance settings</button>
     <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-wf-tab="profiles" data-wf-manager hidden>Staff profiles</button>
   </div>
 
@@ -155,6 +206,125 @@
     <div class="split-panels" style="margin-top:1rem"><section class="panel" style="margin:0"><div class="panel-head"><h3>Shift templates</h3><div class="panel-actions"><button class="btn btn-sm btn-outline" type="button" data-wf-new-template>New template</button></div></div><div class="panel-body no-pad"><div class="table-wrap" tabindex="0" role="region" aria-label="Shift templates"><table class="table"><thead><tr><th>Template</th><th>Department</th><th>Hours</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody data-wf-template-rows></tbody></table></div><div class="pagination" data-wf-template-pagination></div></div></section></div>
   </section>
 
+  <!-- MONTHLY SCHEDULING (scheduling dashboard, calendar, patterns, holidays, history) -->
+  <section class="wf-tools" data-wf-panel="schedule" hidden aria-label="Monthly schedule tools">
+    <div class="wf-toolsbar">
+      <div class="wf-toolsfield"><label class="field-label" for="wf-ms-month">Month and year</label><input class="input" id="wf-ms-month" type="month"></div>
+      <div class="wf-toolsfield"><label class="field-label" for="wf-ms-department">Department</label><select class="select" id="wf-ms-department"><option value="">Whole hotel</option></select></div>
+      <div class="wf-toolsfield wf-toolsfield-actions">
+        <button class="btn btn-sm" type="button" data-wf-ms-open>Open / create</button>
+        <button class="btn btn-sm btn-outline" type="button" data-wf-ms-generate>Generate</button>
+        <button class="btn btn-sm btn-accent" type="button" data-wf-ms-publish>Publish</button>
+        <button class="btn btn-sm btn-outline" type="button" data-wf-ms-export="xlsx">Excel</button>
+        <button class="btn btn-sm btn-outline" type="button" data-wf-ms-export="csv">CSV</button>
+      </div>
+    </div>
+    <div class="wf-ms-state" data-wf-ms-state role="status" aria-live="polite"><strong>No monthly schedule open</strong><span class="caption">Pick a month and department, then press Open / create. Drafts are editable; publishing tells staff their roster.</span></div>
+    <div class="wf-legend" aria-label="Calendar legend">
+      <span><i class="wf-dot is-work"></i>Working day</span>
+      <span><i class="wf-dot is-off"></i>Off duty</span>
+      <span><i class="wf-dot is-leave"></i>Leave</span>
+      <span><i class="wf-dot is-holiday"></i>Public holiday</span>
+      <span><i class="wf-dot is-manual"></i>Manual override</span>
+    </div>
+    <div class="wf-tools-split">
+      <section class="card card-pad" aria-label="Month calendar">
+        <div class="wf-cal-head"><h3 id="wf-cal-title">Month calendar</h3><span class="caption" data-wf-cal-sub>Open a monthly schedule to see who works each day.</span></div>
+        <div data-wf-calendar role="region" aria-live="polite"><p class="caption muted">No schedule open yet.</p></div>
+      </section>
+      <section class="card card-pad" aria-label="Schedule history">
+        <div class="wf-cal-head"><h3>Schedule history</h3><button class="btn btn-sm btn-outline" type="button" data-wf-ms-history-refresh>Refresh</button></div>
+        <div data-wf-ms-history><p class="caption muted">Saved monthly schedules appear here.</p></div>
+      </section>
+    </div>
+    <div class="wf-tools-split" style="margin-top:1rem">
+      <section class="card card-pad" aria-label="Shift patterns">
+        <div class="wf-cal-head"><h3>Shift patterns</h3><button class="btn btn-sm btn-outline" type="button" data-wf-pattern-new>New pattern</button></div>
+        <p class="caption muted">Work/rest cycles such as 2-on/1-off, 3-on/1-off or 5-on/2-off — plus custom sequences. Different staff and departments can run different cycles; a staff member's own pattern beats their department's.</p>
+        <div class="table-wrap"><table class="table"><thead><tr><th>Pattern</th><th>Cycle</th><th class="hide-sm">Department</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody data-wf-pattern-rows></tbody></table></div>
+      </section>
+      <section class="card card-pad" aria-label="Public holidays">
+        <div class="wf-cal-head"><h3>Public holidays</h3><button class="btn btn-sm btn-outline" type="button" data-wf-holiday-new>Add holiday</button></div>
+        <p class="caption muted">Days listed here are marked as holidays on the schedule instead of working days, and are never counted as absences.</p>
+        <div class="table-wrap"><table class="table"><thead><tr><th>Date</th><th>Name</th><th>Status</th></tr></thead><tbody data-wf-holiday-rows></tbody></table></div>
+      </section>
+    </div>
+  </section>
+
+  <!-- ATTENDANCE DASHBOARD (schedule-linked: present / late / absent / off / leave / missing check-out) -->
+  <section class="wf-tools" data-wf-panel="attendance-board" data-wf-manager-shared hidden aria-label="Attendance dashboard">
+    <div class="wf-toolsbar">
+      <div class="wf-toolsfield"><label class="field-label" for="wf-ab-date">Business date</label><input class="input" id="wf-ab-date" type="date"></div>
+      <div class="wf-toolsfield"><label class="field-label" for="wf-ab-month">Or whole month</label><input class="input" id="wf-ab-month" type="month"></div>
+      <div class="wf-toolsfield"><label class="field-label" for="wf-ab-department">Department</label><select class="select" id="wf-ab-department"><option value="">All departments</option></select></div>
+      <div class="wf-toolsfield"><label class="field-label" for="wf-ab-status">Attendance status</label><select class="select" id="wf-ab-status"><option value="">All statuses</option><option value="PRESENT">Present</option><option value="LATE">Late</option><option value="ABSENT">Absent</option><option value="OFF_DUTY">Off duty</option><option value="ON_LEAVE">On approved leave</option><option value="HOLIDAY">Public holiday</option><option value="MISSING_CHECKOUT">Missing check-out</option><option value="UNSCHEDULED_PRESENT">Present (no scheduled shift)</option><option value="SCHEDULED">Scheduled (future)</option></select></div>
+      <div class="wf-toolsfield"><label class="field-label" for="wf-ab-method">Verification method</label><select class="select" id="wf-ab-method"><option value="">All methods</option><option value="SELF">Self (staff account)</option><option value="FINGERPRINT">Fingerprint</option><option value="FACE">Face</option><option value="GPS">GPS</option><option value="MANUAL">Manager recorded</option><option value="CORRECTION">Corrected</option></select></div>
+      <div class="wf-toolsfield"><label class="field-label" for="wf-ab-staff">Staff member</label><div data-wf-ab-picker role="group" aria-label="Filter by staff member"></div></div>
+      <div class="wf-toolsfield wf-toolsfield-actions"><button class="btn btn-sm" type="button" data-wf-ab-apply>Apply filters</button><button class="btn btn-sm btn-outline" type="button" data-wf-ab-refresh>Refresh</button></div>
+    </div>
+    <div class="wf-kpis" data-wf-ab-kpis aria-live="polite">
+      <div class="wf-kpi"><span class="caption">Present</span><strong data-wf-kpi="PRESENT">—</strong></div>
+      <div class="wf-kpi"><span class="caption">Late</span><strong data-wf-kpi="LATE">—</strong></div>
+      <div class="wf-kpi"><span class="caption">Absent</span><strong data-wf-kpi="ABSENT">—</strong></div>
+      <div class="wf-kpi"><span class="caption">Off duty / leave</span><strong data-wf-kpi="OFF_DUTY+ON_LEAVE">—</strong></div>
+      <div class="wf-kpi"><span class="caption">Missing check-out</span><strong data-wf-kpi="MISSING_CHECKOUT">—</strong></div>
+    </div>
+    <p class="caption muted" data-wf-ab-note style="margin:0 0 .75rem">The grace period from Attendance settings decides when an on-time arrival becomes late. Off days and approved leave are never counted as absences.</p>
+    <div class="panel-body no-pad" style="margin:0"><div class="table-wrap" tabindex="0" role="region" aria-label="Schedule-linked attendance"><table class="table"><thead><tr><th>Staff</th><th class="hide-sm">Department</th><th>Date</th><th>Scheduled</th><th>Status</th><th>Check-in</th><th class="hide-sm">Check-out</th><th class="hide-sm">Method</th><th class="hide-sm">Hours</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody data-wf-ab-rows></tbody></table></div><div class="pagination" data-wf-ab-pagination></div></div>
+  </section>
+
+  <!-- ATTENDANCE SETTINGS (centralised method switches; changing them is administrator-only) -->
+  <section class="wf-tools" data-wf-panel="settings" hidden aria-label="Attendance settings">
+    <div class="wf-tools-split">
+      <section class="card card-pad">
+        <div class="wf-cal-head"><h3>Attendance methods</h3><span class="caption" data-wf-st-state>Loading settings…</span></div>
+        <p class="caption muted">Enable only the methods this hotel can actually support. Fingerprint terminals keep working whatever is chosen here; switching a method off simply stops that route from recording attendance. Only an Administrator can save changes.</p>
+        <form data-wf-settings-form class="wf-toggle-list">
+          <label class="wf-toggle"><input type="checkbox" name="enable_self_attendance"> <span><strong>Staff account attendance</strong><small class="caption">A signed-in staff member clocks in/out for themselves; the server always uses the account identity and its own clock. Nobody can clock in for anyone else.</small></span></label>
+          <label class="wf-toggle"><input type="checkbox" name="enable_fingerprint"> <span><strong>Fingerprint attendance</strong><small class="caption">DigitalPersona reader through the native agent / Reception Biometric Terminal. Existing integration is untouched.</small></span></label>
+          <label class="wf-toggle"><input type="checkbox" name="enable_face"> <span><strong>Face verification</strong><small class="caption">Only available when a working camera capture is configured. No facial verification is claimed unless it is genuinely implemented and tested.</small></span></label>
+          <label class="wf-toggle"><input type="checkbox" name="enable_gps"> <span><strong>GPS / location evidence</strong><small class="caption">Records the device position with the attendance event. GPS is evidence, not proof of presence.</small></span></label>
+          <label class="wf-toggle"><input type="checkbox" name="enable_manager_record"> <span><strong>Manager / supervisor recording</strong><small class="caption">Staff with attendance management rights record attendance on behalf of someone else. A reason is mandatory and the recorder's identity is stamped on the record.</small></span></label>
+        </form>
+      </section>
+      <section class="card card-pad">
+        <div class="wf-cal-head"><h3>Rules</h3></div>
+        <form data-wf-settings-rules class="wf-settings-grid">
+          <div class="field"><label class="field-label" for="wf-set-grace">Grace period (minutes)</label><input class="input" id="wf-set-grace" name="grace_period_minutes" type="number" min="0" max="240" step="1"><p class="caption muted" style="margin-top:.35rem">Arrivals up to this many minutes after the scheduled start are still "present"; later ones are "late".</p></div>
+          <div class="field"><label class="field-label" for="wf-set-lat">Hotel latitude</label><input class="input" id="wf-set-lat" name="hotel_latitude" type="number" step="any" placeholder="e.g. 4.8079"></div>
+          <div class="field"><label class="field-label" for="wf-set-lon">Hotel longitude</label><input class="input" id="wf-set-lon" name="hotel_longitude" type="number" step="any" placeholder="e.g. 7.0116"></div>
+          <div class="field"><label class="field-label" for="wf-set-radius">Radius (metres)</label><input class="input" id="wf-set-radius" name="gps_radius_meters" type="number" min="20" max="20000" step="10"></div>
+          <label class="wf-toggle" style="margin-top:.25rem"><input type="checkbox" name="enforce_gps_radius"> <span><strong>Block attendance outside the radius</strong><small class="caption">When on, a device outside the configured area cannot clock in. Only turn this on once the hotel position is accurate.</small></span></label>
+        </form>
+        <div class="row-actions" style="margin-top:1rem"><button class="btn btn-sm" type="button" data-wf-settings-save>Save settings</button></div>
+      </section>
+    </div>
+  </section>
+
+  <!-- MY SCHEDULE (published roster for the signed-in staff member) -->
+  <section class="wf-tools" data-wf-panel="my-schedule" hidden aria-label="My published schedule">
+    <div class="wf-toolsbar">
+      <div class="wf-toolsfield"><label class="field-label" for="wf-my-month">Month and year</label><input class="input" id="wf-my-month" type="month"></div>
+      <div class="wf-toolsfield wf-toolsfield-actions"><button class="btn btn-sm" type="button" data-wf-my-apply>Show my schedule</button></div>
+    </div>
+    <p class="caption muted" style="margin:0 0 .75rem">Only published schedules are shown here. Your manager can still adjust a published roster; changes replace what you saw before.</p>
+    <div class="panel-body no-pad" style="margin:0"><div class="table-wrap" tabindex="0" role="region" aria-label="My schedule"><table class="table"><thead><tr><th>Date</th><th>Day</th><th>Status</th><th>Shift</th><th class="hide-sm">Start</th><th class="hide-sm">End</th></tr></thead><tbody data-wf-my-rows></tbody></table></div><div class="pagination" data-wf-my-pagination></div></div>
+  </section>
+
+  <!-- MANAGER RECORDING + CORRECTIONS (alternative attendance D and E) -->
+  <section class="card card-pad wf-tools" data-wf-panel="record" data-wf-manager-shared hidden style="margin-top:1rem" aria-label="Record attendance for staff">
+    <div class="wf-cal-head"><h3>Record attendance for a staff member</h3></div>
+    <p class="caption muted">For a staff member whose phone, camera or reader is unavailable, or who cannot use any enabled method. The reason is mandatory, the record is flagged manual, and your account is stored as the recorder — it is never anonymous.</p>
+    <div class="wf-toolsbar" style="margin-top:.75rem">
+      <div class="wf-toolsfield" style="grid-column:span 2"><label class="field-label">Staff member</label><div data-wf-manual-picker role="group" aria-label="Staff member for manual attendance"></div></div>
+      <div class="wf-toolsfield"><label class="field-label" for="wf-manual-action">Action</label><select class="select" id="wf-manual-action"><option value="CLOCK_IN">Check in</option><option value="CLOCK_OUT">Check out</option></select></div>
+      <div class="wf-toolsfield"><label class="field-label" for="wf-manual-time">Attendance time (server timezone)</label><input class="input" id="wf-manual-time" type="datetime-local"></div>
+      <div class="wf-toolsfield" style="grid-column:span 2"><label class="field-label" for="wf-manual-reason">Reason (at least 10 characters)</label><input class="input" id="wf-manual-reason" maxlength="2000" placeholder="e.g. staff phone battery flat, supervisor verified presence"></div>
+      <div class="wf-toolsfield wf-toolsfield-actions"><button class="btn btn-sm btn-accent" type="button" data-wf-manual-save>Record attendance</button></div>
+    </div>
+    <label class="wf-toggle" style="margin-top:.5rem"><input type="checkbox" id="wf-manual-duplicate-ok"> <span><strong>Retry after a network error</strong><small class="caption">When ticked, the same request is retried safely: the server recognises the repeated submission and never creates a second record.</small></span></label>
+  </section>
+
   <section class="panel" data-wf-panel="profiles" hidden>
     <div class="panel-head"><h2>Operational staff profiles</h2><div class="panel-actions"><button class="btn btn-sm" type="button" data-wf-new-profile><span data-icon="plus" data-size="15"></span> Add profile</button></div></div>
     <div class="filter-bar"><div class="field"><label class="field-label" for="wf-profile-status">Employment status</label><select class="select" id="wf-profile-status"><option value="">All statuses</option><option value="ACTIVE">Active</option><option value="ON_LEAVE">On leave</option><option value="SUSPENDED">Suspended</option><option value="INACTIVE">Inactive</option></select></div><div class="field"><label class="field-label" for="wf-profile-search">Search</label><input class="input" id="wf-profile-search" type="search" placeholder="Employee code, name, or email"></div><div class="field"><button class="btn btn-sm btn-outline" type="button" data-wf-profile-apply>Apply</button></div></div>
@@ -164,7 +334,7 @@
 <script src="../js/runtime-config.js?v=1.2.0"></script><script src="../js/config.js?v=1.2.0"></script><script src="../js/utils.js?v=1.2.0"></script><script src="../js/icons.js?v=1.2.0"></script><script src="../js/api.js?v=1.2.0"></script><script src="../js/theme.js?v=1.2.0"></script><script src="../js/ui.js?v=1.2.0"></script><script src="../js/auth.js?v=1.2.0"></script><script src="../js/navigation.js?v=1.2.0"></script><script src="../js/dashboard.js?v=1.2.0"></script><script src="../js/table-fit.js?v=1.2.0"></script><script src="../js/operations.js?v=1.2.0"></script><script src="../js/reader-agent.js?v=1.2.0"></script>
 <script>
 JONE.ui.initChrome();
-var __workforceAllowed=JONE.dashboard.boot(["admin","general_manager","accountant","procurement_officer","chef","kitchen_assistant","waiter","porter","receptionist","housekeeping","storekeeper","security"]);
+var __workforceAllowed=JONE.dashboard.boot(["admin","general_manager","accountant","procurement_officer","chef","kitchen_assistant","waiter","porter","receptionist","housekeeping","storekeeper","security","supervisor","laundry"]);
 document.querySelector("[data-logout]")&&document.querySelector("[data-logout]").addEventListener("click",function(){window.Auth.logout();});
 (function(){
 "use strict";
@@ -203,6 +373,532 @@ async function loadMyOpenRecord(){if(!me.id){state.myOpenRecord=null;renderClock
 function renderClockSummary(){var summary=document.querySelector("[data-wf-attendance-summary]"),note=document.querySelector("[data-wf-attendance-summary-note]"),actions=document.querySelector("[data-wf-clock-actions]");if((document.getElementById("wf-attendance-date").value&&document.getElementById("wf-attendance-date").value!==hotelToday())){summary.textContent="Viewing historical attendance";note.textContent="Return to today's business date to use personal clock controls.";actions.innerHTML="";return;}/* The clock controls are the signed-in user's OWN attendance; the scope selector chooses whose RECORDS the table below lists. They used to be emptied whenever the scope sat on "team", so every account that can see team attendance (administrator, general manager, admin manager/procurement) found no Clock out button at all and reported clock-out as broken. The server still refuses anybody else's record — clock_attendance() requires actor === staff — so rendering them adds no authority. */var scopeNote=(canViewTeam&&scopeSelect&&scopeSelect.value==="team")?" The table below lists the whole team; the controls here are your own attendance.":"";function say(base){note.textContent=base+scopeNote;}var record=activeRecord();actions.innerHTML="";if(!record){summary.textContent="You are not clocked in";say("Clocking actions are server-timestamped and retained as immutable evidence. A clock-in recorded at the biometric terminal, or with a 6-digit code issued for you, opens this same record and disables Clock in until you clock out.");clockButton("CLOCK_IN","Clock in","",actions);return;}var blocked="Clock in is disabled: an attendance record is already open"+(record.business_date?" for "+date(record.business_date):"")+". Clock out before clocking in again.";if(record.status==="ON_BREAK"){summary.textContent="You are on break";say("Break started "+dateTime(record.active_break_started_at)+". End the break before clocking out — Clock in stays disabled until you clock out.");clockButton("CLOCK_IN","Clock in","btn-outline",actions,blocked);clockButton("BREAK_ENDED","End break","",actions);return;}summary.textContent="You are on duty";say("Clocked in "+dateTime(record.clock_in_at)+(record.shift_reference?" for "+record.shift_reference:"")+". Clock in stays disabled until you clock out — however the clock-in was recorded (terminal, issued code or this screen).");clockButton("CLOCK_IN","Clock in","btn-outline",actions,blocked);clockButton("BREAK_STARTED","Start break","btn-outline",actions);clockButton("CLOCK_OUT","Clock out","",actions);}
 function clockButton(action,label,klass,mount,reason){var button=document.createElement("button");button.type="button";button.className="btn btn-sm "+(klass||"");button.dataset.wfClock=action;button.textContent=label;if(reason){button.disabled=true;button.setAttribute("aria-disabled","true");button.title=reason;button.dataset.wfClockReason=reason;button.classList.add("is-disabled");}mount.appendChild(button);if(reason){var why=document.createElement("p");why.className="caption muted";why.setAttribute("data-wf-clock-reason","");why.style.flexBasis="100%";why.textContent=reason;mount.appendChild(why);}}
 async function loadAttendance(page){if(page!=null)setPage("attendance",page);DATA.loading(attendanceRows);try{var params={page:currentPage("attendance"),page_size:JONE.dashboard.pageSize()},day=document.getElementById("wf-attendance-date").value,status=document.getElementById("wf-attendance-status").value,scope=(canViewTeam&&scopeSelect)?scopeSelect.value:"mine";/* "Currently clocked in" asks the server for every OPEN record (open=true) and deliberately drops the business-date bound: a night shift that opened yesterday is still clocked in today, and filtering by today's date hid it. Every other status keeps the business-date filter exactly as before. */if(status==="OPEN"){params.open="true";}else{if(day)params.business_date=day;if(status)params.status=status;}var term=document.getElementById("wf-attendance-search").value.trim();if(term)params.search=term;if(scope==="mine"&&me.id)params.staff_id=me.id;var response=await window.API.list("attendance",params),items=OPS.listItems(response);state.attendanceItems=items;renderClockSummary();loadMyOpenRecord();if(!items.length){DATA.empty(attendanceRows,"clock","No attendance records found","Clock in to start your current attendance record, or change the filters.",7);}else{attendanceRows.innerHTML=items.map(function(row){return '<tr><td><strong>'+JONE.esc(row.staff_name||row.staff_email)+'</strong><br><small class="cell-sub">'+JONE.esc(row.shift_reference||"No scheduled shift")+'</small></td><td>'+JONE.esc(date(row.business_date))+'</td><td>'+JONE.dashboard.statusPill(row.status)+'<br><small>'+JONE.esc(human(row.arrival_classification||""))+(row.late_minutes?' · '+JONE.esc(row.late_minutes)+' min':'')+'</small></td><td>'+JONE.esc(dateTime(row.clock_in_at))+'</td><td class="hide-sm">'+JONE.esc(dateTime(row.clock_out_at))+'</td><td class="hide-sm">'+JONE.esc(row.worked_minutes==null?"—":row.worked_minutes+" min")+'</td><td><button class="btn btn-sm btn-outline" type="button" data-wf-attendance-view="'+JONE.esc(row.reference)+'">View</button></td></tr>';}).join("");}renderPager("[data-wf-attendance-pagination]",items,response,loadAttendance,"attendance");}catch(err){state.attendanceItems=[];renderClockSummary();DATA.error(attendanceRows,"Attendance couldn't be loaded",(err&&err.message)||"Please try again in a moment.",7);}}
+/* ═══ Monthly scheduling · attendance dashboard · attendance settings ═══
+   All authority lives on the server: this code only renders what the API
+   returns and hides controls the caller's capabilities do not include. */
+var MS={schedule:null,entries:{},days:[],patterns:[],holidays:[],history:[],staffCache:{}};
+var AB={page:1,rows:[],total:0,staffId:""};
+var SETTINGS={cached:null};
+var MAN={key:"",staff:null};
+function isoMonth(){var d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0");}
+function monthMeta(value){var parts=String(value||isoMonth()).split("-");return{year:parseInt(parts[0],10)||new Date().getFullYear(),month:parseInt(parts[1],10)||(new Date().getMonth()+1)};}
+function prettyMonth(meta){try{return new Date(meta.year,meta.month-1,1).toLocaleDateString("en-NG",{month:"long",year:"numeric"});}catch(_){return meta.year+"-"+meta.month;}}
+function time12(value){if(!value)return"—";var s=String(value).slice(0,5).split(":");var h=parseInt(s[0],10),m=s[1]||"00";var ap=h>=12?"PM":"AM";h=h%12||12;return h+":"+m+" "+ap;}
+function shortTime(value){return value?String(value).slice(0,5):"—";}
+function pad2(n){return String(n).padStart(2,"0");}
+function escAttr(v){return JONE.esc(String(v==null?"":v));}
+function dayTypeLabel(t){return({WORK:"Working",OFF:"Off duty",LEAVE:"Leave",HOLIDAY:"Holiday"})[t]||t||"";}
+function dayTypeClass(t){return({WORK:"is-work",OFF:"is-off",LEAVE:"is-leave",HOLIDAY:"is-holiday"})[t]||"is-off";}
+function dayTypePill(t){var map={WORK:"ACTIVE",OFF:"INACTIVE",LEAVE:"PENDING",HOLIDAY:"RESERVED"};return JONE.dashboard.statusPill(map[t]||t,String(dayTypeLabel(t)).toUpperCase());}
+function safeArray(v){return Array.isArray(v)?v:[];}
+
+/* Department dropdowns (existing departments + Supervisor + Laundry come from the API registry). */
+async function loadDepartmentChoices(){var selects=[document.getElementById("wf-ms-department"),document.getElementById("wf-ab-department")];try{var response=await window.API.list("departments",{page_size:100}),items=OPS.listItems(response);selects.forEach(function(select){if(!select)return;var first=select.options[0].outerHTML;select.innerHTML=first;items.forEach(function(row){var option=document.createElement("option");option.value=row.name||row.code||"";option.textContent=row.name||row.code||"";select.appendChild(option);});});}catch(_){/* keep the static option list */}}
+
+/* ───────────── Monthly schedule: open / generate / publish / export ───────────── */
+function msState(message,state){
+  var box=document.querySelector("[data-wf-ms-state]");
+  if(!box)return;
+  var title=box.querySelector("strong"),caption=box.querySelector(".caption");
+  box.classList.remove("is-published","is-draft");
+  if(MS.schedule){
+    var status=MS.schedule.status;
+    box.classList.add(status==="PUBLISHED"?"is-published":"is-draft");
+    if(title)title.textContent=(MS.schedule.title||("Schedule for "+prettyMonth({year:MS.schedule.year,month:MS.schedule.month})))+" · "+status.charAt(0)+status.slice(1).toLowerCase();
+    if(caption)caption.textContent=(MS.schedule.department||"Whole hotel")+" · "+String(MS.schedule.entry_count||0)+" entries · "+(MS.schedule.published_at?("Published "+dateTime(MS.schedule.published_at)):"Not published yet")+(message?" · "+message:"");
+  }else{
+    if(title)title.textContent="No monthly schedule open";
+    if(caption)caption.textContent=message||"Pick a month and department, then press Open / create.";
+  }
+}
+function msUrl(reference,suffix){
+  var base=window.APP_CONFIG.API_ENDPOINTS.monthlySchedules.replace(/\/$/,"");
+  return base+"/"+encodeURIComponent(reference)+"/"+(suffix?suffix+"/":"");
+}
+function scheduleParams(){var meta=monthMeta(document.getElementById("wf-ms-month").value);var department=document.getElementById("wf-ms-department").value;return{year:meta.year,month:meta.month,department:department};}
+async function findSchedule(params){var response=await window.API.list("monthlySchedules",Object.assign({page_size:5},params));return OPS.listItems(response)[0]||null;}
+async function openMonthlySchedule(){
+  var params=scheduleParams();
+  try{
+    var schedule=await findSchedule(params);
+    if(!schedule){schedule=(await window.API.create("monthlySchedules",{year:params.year,month:params.month,department:params.department})).data||null;}
+    if(!schedule){JONE.ui.toast("The monthly schedule could not be opened.","error");return;}
+    MS.schedule=schedule;
+    msState("");loadCalendar();loadHistory();
+  }catch(err){JONE.ui.toast((err&&err.message)||"The monthly schedule could not be opened.","error");}
+}
+async function loadCalendar(){
+  var box=document.querySelector("[data-wf-calendar]");
+  if(!box)return;
+  if(!MS.schedule){box.innerHTML='<p class="caption muted">Open a monthly schedule to see who works each day.</p>';document.getElementById("wf-cal-title").textContent="Month calendar";document.querySelector("[data-wf-cal-sub]").textContent="Open a monthly schedule to see who works each day.";return;}
+  DATA.loading(box);
+  try{
+    var calendar=(await window.API.request(msUrl(MS.schedule.reference,"calendar"))).data||{};
+    MS.days=calendar.days||[];MS.schedule=calendar.schedule||MS.schedule;
+    MS.entries={};MS.days.forEach(function(day){safeArray(day.entries).forEach(function(entry){MS.entries[entry.id]=entry;});});
+    renderCalendar();msState("");
+  }catch(err){DATA.error(box,"The calendar couldn't be loaded",(err&&err.message)||"Please try again in a moment.",6);}
+}
+function renderCalendar(){
+  var box=document.querySelector("[data-wf-calendar]");
+  if(!box)return;
+  var meta={year:MS.schedule.year,month:MS.schedule.month};
+  document.getElementById("wf-cal-title").textContent=prettyMonth(meta);
+  var total=0,work=0,off=0,leave=0,holiday=0;
+  MS.days.forEach(function(day){safeArray(day.entries).forEach(function(entry){total+=1;if(entry.day_type==="WORK")work+=1;else if(entry.day_type==="OFF")off+=1;else if(entry.day_type==="LEAVE")leave+=1;else if(entry.day_type==="HOLIDAY")holiday+=1;});});
+  document.querySelector("[data-wf-cal-sub]").innerHTML='<span class="wf-ms-counts"><span>'+total+' days scheduled</span><span>'+work+' working</span><span>'+off+' off</span><span>'+leave+' leave</span><span>'+holiday+' holiday</span></span>';
+  if(!MS.days.length){DATA.empty(box,"calendar","Nothing scheduled yet","Generate the month to lay out each staff member's working days, then edit individual days before publishing.",6);return;}
+  var today=hotelToday();
+  var byDate={};MS.days.forEach(function(day){byDate[day.date]=safeArray(day.entries);});
+  var firstWeekday=new Date(meta.year,meta.month-1,1).getDay();
+  var html='<div class="wf-cal" role="grid" aria-label="'+escAttr(prettyMonth(meta))+' staff calendar">';
+  ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].forEach(function(dow){html+='<div class="wf-cal-dow" role="columnheader">'+dow+'</div>';});
+  for(var blank=0;blank<firstWeekday;blank+=1)html+='<div class="wf-cal-cell is-blank" aria-hidden="true"></div>';
+  Object.keys(byDate).sort().forEach(function(dateKey){
+    var entries=byDate[dateKey];
+    var dateObj=new Date(dateKey+"T00:00:00");
+    var shown=entries.slice(0,3).map(function(entry){
+      var cls=dayTypeClass(entry.day_type)+(entry.is_manual_override?" is-manual":"");
+      var label=(entry.day_type==="WORK"?shortTime(entry.start_time):dayTypeLabel(entry.day_type))+(entry.is_manual_override?" •":"");
+      return '<span class="wf-chip '+cls+'" title="'+escAttr((entry.staff_name||"")+" · "+dayTypeLabel(entry.day_type)+(entry.is_manual_override?" (manual override)":""))+'">'+JONE.esc((entry.staff_name||"").split(" ")[0]+" "+label)+'</span>';
+    }).join("");
+    var extra=entries.length>3?'<span class="wf-cal-more">+'+(entries.length-3)+' more</span>':"";
+    var dayNumber=parseInt(dateKey.slice(8,10),10);
+    var manual=entries.some(function(entry){return entry.is_manual_override;});
+    html+='<button type="button" class="wf-cal-cell'+(dateKey===today?" is-today":"")+'" data-wf-cal-day="'+escAttr(dateKey)+'" role="gridcell" aria-label="'+escAttr(prettyMonth(meta)+" "+dayNumber+", "+entries.length+" staff scheduled")+'">'+
+      '<span class="wf-cal-day"><span>'+dayNumber+'</span>'+(manual?'<em title="Contains manual overrides">edited</em>':(entries.length?'<em>'+entries.length+'</em>':""))+'</span>'+
+      shown+extra+'</button>';
+  });
+  html+="</div>";
+  box.innerHTML=html;
+}
+function openDayPanel(dateKey){
+  var entries=[];MS.days.forEach(function(day){if(day.date===dateKey)entries=safeArray(day.entries);});
+  var meta={year:MS.schedule.year,month:MS.schedule.month};
+  var title=prettyMonth(meta)+" · "+dateKey;
+  if(!entries.length){
+    JONE.ui.modal.open({title:title,body:JONE.el("div",{html:'<div class="empty-state"><h3>Nobody scheduled this day</h3><p>Generate the month first, or edit another day and add this one.</p></div>'})});
+    return;
+  }
+  var body=JONE.el("div");
+  var list=JONE.el("div",{class:"wf-day-list"});
+  entries.slice().sort(function(a,b){return (a.staff_name||"").localeCompare(b.staff_name||"");}).forEach(function(entry){
+    var row=JONE.el("div",{class:"wf-day-row"});
+    row.innerHTML='<span><strong>'+JONE.esc(entry.staff_name||entry.staff_email)+'</strong><small>'+JONE.esc(dayTypeLabel(entry.day_type))+(entry.template_code?" · "+JONE.esc(entry.template_code):"")+(entry.is_manual_override?" · manual override":"")+'</small></span>';
+    var actions=JONE.el("span",{class:"row-actions"});
+    var edit=JONE.el("button",{class:"btn btn-sm btn-outline",type:"button",textContent:"Edit"});
+    edit.addEventListener("click",function(){editEntry(entry);});
+    actions.appendChild(edit);
+    row.appendChild(actions);
+    list.appendChild(row);
+  });
+  var note=JONE.el("p",{class:"caption muted",textContent:"Edits are saved per staff member per day. Editing a published schedule also updates the planned shift on the server; overlap and approved-leave checks still apply."});
+  body.appendChild(list);body.appendChild(note);
+  JONE.ui.modal.open({title:title,body:body,size:"modal-lg"});
+}
+async function editEntry(entry){
+  var values={day_type:entry.day_type,start_time:entry.start_time?shortTime(entry.start_time):"",end_time:entry.end_time?shortTime(entry.end_time):"",notes:entry.notes||""};
+  var result=await JONE.dashboard.formModal({
+    title:"Edit "+entry.staff_name+" · "+entry.date,submitText:"Save day",values:values,
+    fields:[
+      {name:"day_type",label:"Day type",type:"select",required:true,options:[{value:"WORK",label:"Working day"},{value:"OFF",label:"Off duty"},{value:"LEAVE",label:"Leave"},{value:"HOLIDAY",label:"Public holiday"}]},
+      {name:"start_time",label:"Shift start (working days)",type:"time"},
+      {name:"end_time",label:"Shift end (working days)",type:"time"},
+      {name:"notes",label:"Note for this change",type:"textarea",rows:2,help:"Recorded with your account and the time of the change."}
+    ],
+    onSubmit:async function(payload){
+      var body={day_type:payload.day_type,notes:payload.notes||""};
+      if(payload.start_time)body.start_time=payload.start_time;
+      if(payload.end_time)body.end_time=payload.end_time;
+      await window.API.update("monthlyScheduleEntries",entry.id,body);
+      return{message:"Schedule day updated."};
+    }
+  });
+  if(result){JONE.ui.toast("Schedule day updated.","success");loadCalendar();}
+}
+async function generateMonth(){
+  if(!MS.schedule){await openMonthlySchedule();if(!MS.schedule)return;}
+  var department=MS.schedule.department||"";
+  try{
+    var patternResponse=await window.API.list("shiftPatterns",{active:"true",page_size:100}),patterns=OPS.listItems(patternResponse);
+    var templateResponse=await window.API.list("shiftTemplates",{active:"true",page_size:100}),templates=OPS.listItems(templateResponse);
+    if(!patterns.length){
+      JONE.ui.toast("Create a shift pattern first — the patterns card below creates 2-on/1-off, 5-on/2-off and custom cycles.","error");
+      return;
+    }
+    var patternOptions=[{value:"",label:"Use each staff member's own / department pattern"}].concat(patterns.map(function(row){return{value:String(row.id),label:row.code+" · "+row.name+(row.department?" ("+row.department+")":" (any department)")};}));
+    var templateOptions=[{value:"",label:"Use the pattern's default shift type"}].concat(templates.map(function(row){return{value:String(row.id),label:row.code+" · "+row.name+" ("+shortTime(row.start_time)+"–"+shortTime(row.end_time)+")"};}));
+    var result=await JONE.dashboard.formModal({
+      title:"Generate "+prettyMonth({year:MS.schedule.year,month:MS.schedule.month})+(department?" · "+department:" · whole hotel"),
+      submitText:"Generate schedule",
+      fields:[
+        {name:"pattern_id",label:"Work/rest cycle",type:"select",required:true,options:patternOptions,help:"Choose one cycle for everybody in this run, or keep each person's own pattern."},
+        {name:"template_id",label:"Shift type",type:"select",options:templateOptions,help:"Start/end times for working days. Overnight shifts are kept as same-day starts."},
+        {name:"overwrite_manual",label:"Also replace manual edits",type:"checkbox",help:"Leave unticked to regenerate around the days you edited by hand."}
+      ],
+      values:{pattern_id:"",template_id:"",overwrite_manual:false},
+      onSubmit:async function(payload){
+        var body={overwrite_manual:!!payload.overwrite_manual};
+        if(payload.pattern_id)body.pattern_id=parseInt(payload.pattern_id,10);
+        if(payload.template_id)body.template_id=parseInt(payload.template_id,10);
+        var response=await window.API.resourceAction("monthlySchedules",MS.schedule.reference,"generate",body);
+        var summary=(response&&response.data)||{};
+        return{message:"Generated: "+String(summary.created||0)+" new, "+String(summary.updated||0)+" updated, "+String(summary.skipped_manual||0)+" manual edits kept."};
+      }
+    });
+    if(result){loadCalendar();loadHistory();}
+  }catch(err){JONE.ui.toast((err&&err.message)||"The month could not be generated.","error");}
+}
+async function publishMonth(){
+  if(!MS.schedule){JONE.ui.toast("Open a monthly schedule first.","error");return;}
+  if(!(MS.schedule.entry_count>0)){JONE.ui.toast("Generate the schedule before publishing it.","error");return;}
+  var ok=await JONE.ui.confirm({
+    title:"Publish this schedule?",
+    message:"Publishing tells every staff member in scope their roster for "+prettyMonth({year:MS.schedule.year,month:MS.schedule.month})+" and creates the planned shifts the attendance dashboard measures against. You can still make authorised adjustments afterwards, and each change is recorded with your account.",
+    confirmText:"Publish schedule"
+  });
+  if(!ok)return;
+  try{
+    var response=await window.API.resourceAction("monthlySchedules",MS.schedule.reference,"publish",{});
+    var result=(response&&response.data)||{};
+    var conflicts=safeArray(result.conflicts);
+    if(conflicts.length){
+      JONE.ui.modal.open({title:"Published with conflicts",body:JONE.el("div",{html:'<p>The schedule is published, but these days could not create a planned shift — fix them on the calendar:</p><div class="wf-day-list">'+conflicts.slice(0,20).map(function(row){return '<div class="wf-day-row"><span><strong>'+JONE.esc(row.staff_name||row.staff||"")+'</strong><small>'+JONE.esc(row.date||"")+'</small></span></div>';}).join("")+'</div>'})});
+    }else{
+      JONE.ui.toast("Schedule published to staff.","success");
+    }
+    MS.schedule=(await window.API.request(msUrl(MS.schedule.reference))).data||MS.schedule;
+    msState("");loadCalendar();loadHistory();
+  }catch(err){JONE.ui.toast((err&&err.message)||"The schedule could not be published.","error");}
+}
+async function exportMonth(format){
+  if(!MS.schedule){JONE.ui.toast("Open a monthly schedule first.","error");return;}
+  var path=window.APP_CONFIG.API_ENDPOINTS.monthlySchedules.replace(/\/$/,"")+"/"+encodeURIComponent(MS.schedule.reference)+"/export/";
+  try{
+    await window.API.downloadFile(path,{filename:"schedule-"+MS.schedule.reference+"."+format,mimeType:format==="xlsx"?"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":"text/csv",params:{export:format},expectedExtensions:[format]});
+    JONE.ui.toast("Schedule exported.","success");
+  }catch(err){JONE.ui.toast((err&&err.message)||"The export failed.","error");}
+}
+async function loadHistory(){
+  var box=document.querySelector("[data-wf-ms-history]");
+  if(!box)return;
+  DATA.loading(box);
+  try{
+    var response=await window.API.list("monthlySchedules",{page_size:20}),items=OPS.listItems(response);
+    MS.history=items;
+    if(!items.length){box.innerHTML='<div class="empty-state"><h3>No saved schedules</h3><p>Open or create a month to begin.</p></div>';return;}
+    box.innerHTML='<div class="wf-day-list">'+items.map(function(row){
+      var current=MS.schedule&&row.reference===MS.schedule.reference;
+      var tone=row.status==="PUBLISHED"?"ACTIVE":row.status==="ARCHIVED"?"INACTIVE":"PENDING";
+      return '<div class="wf-day-row"><span><strong>'+escAttr(prettyMonth({year:row.year,month:row.month}))+(row.department?" · "+JONE.esc(row.department):" · whole hotel")+'</strong><small>'+row.status.charAt(0)+row.status.slice(1).toLowerCase()+" · "+JONE.esc(String(row.entry_count||0))+" entries"+(row.published_at?" · "+JONE.esc(dateTime(row.published_at)):"")+'</small></span><span class="row-actions">'+JONE.dashboard.statusPill(tone,row.status)+(current?"":'<button class="btn btn-sm btn-outline" type="button" data-wf-ms-open-ref="'+escAttr(row.reference)+'">View</button>')+'</span></div>';
+    }).join("")+'</div>';
+  }catch(err){DATA.error(box,"Schedule history couldn't be loaded",(err&&err.message)||"Please try again.",6);}
+}
+async function viewSchedule(reference){
+  try{
+    var schedule=(await window.API.request(msUrl(reference))).data||null;
+    if(!schedule){JONE.ui.toast("That schedule is no longer available.","error");return;}
+    /* Previous months are read-only here: no editing controls are offered for them. */
+    MS.schedule=schedule;
+    document.getElementById("wf-ms-month").value=schedule.year+"-"+pad2(schedule.month);
+    document.getElementById("wf-ms-department").value=schedule.department||"";
+    msState("Viewing a saved schedule");loadCalendar();loadHistory();
+  }catch(err){JONE.ui.toast((err&&err.message)||"That schedule could not be opened.","error");}
+}
+
+/* ───────────── Shift patterns ───────────── */
+async function loadPatterns(){
+  var rows=document.querySelector("[data-wf-pattern-rows]");
+  if(!rows)return;
+  DATA.loading(rows);
+  try{
+    var response=await window.API.list("shiftPatterns",{page_size:100}),items=OPS.listItems(response);
+    MS.patterns=items;
+    if(!items.length){DATA.empty(rows,"clock","No shift patterns yet","Create one to give the generator a work/rest cycle: 2-on/1-off, 5-on/2-off, or a custom sequence.",4);return;}
+    rows.innerHTML=items.map(function(row){
+      var cycle=row.mode==="CUSTOM"?(safeArray(row.custom_sequence).join("·")):(row.work_days+" on / "+row.rest_days+" off");
+      return '<tr><td><strong>'+JONE.esc(row.code)+'</strong><br><small class="caption">'+JONE.esc(row.name)+(row.is_active?"":" · inactive")+'</small></td><td>'+JONE.esc(cycle)+'</td><td class="hide-sm">'+JONE.esc(row.department||"Any")+'</td><td><button class="btn btn-sm btn-outline" type="button" data-wf-pattern-edit="'+row.id+'">Edit</button></td></tr>';
+    }).join("");
+  }catch(err){DATA.error(rows,"Shift patterns couldn't be loaded",(err&&err.message)||"Please try again.",4);}
+}
+function patternFields(){
+  return [
+    {name:"code",label:"Code (unique)",type:"text",required:true,maxlength:40,placeholder:"e.g. P21 or HD-5-2"},
+    {name:"name",label:"Name",type:"text",required:true,placeholder:"e.g. 2 days on, 1 day off"},
+    {name:"department",label:"Department (blank = any)",type:"select",options:[{value:"",label:"Any department"}].concat(["Housekeeping","Laundry","Kitchen","Restaurant","Front Desk","Security","Supervisor","Porter","Inventory","Accounts","Procurement","Management","Maintenance"].map(function(name){return{value:name,label:name};}))},
+    {name:"mode",label:"Pattern type",type:"select",required:true,options:[{value:"SIMPLE",label:"N working days, then M rest days"},{value:"CUSTOM",label:"Custom WORK/OFF sequence"}]},
+    {name:"work_days",label:"Consecutive working days",type:"number",min:1,max:31,step:1,help:"Used by the simple pattern: e.g. 5 for five days on."},
+    {name:"rest_days",label:"Consecutive rest days",type:"number",min:0,max:31,step:1,help:"e.g. 2 for two days off after the working block."},
+    {name:"custom_sequence",label:"Custom sequence",type:"text",placeholder:"WORK,WORK,OFF,WORK,WORK,OFF",help:"Only used by the custom pattern. Commas or spaces; each entry WORK or OFF."},
+    {name:"default_template",label:"Default shift type (optional)",type:"number",step:1,help:"Shift template id from Daily shifts → Shift templates. Leave blank to use the department's template."},
+    {name:"is_active",label:"Active",type:"checkbox"}
+  ];
+}
+function normalizeSequence(raw){
+  var parts=String(raw||"").toUpperCase().split(/[,\s]+/).filter(Boolean);
+  return parts.map(function(token){if(token==="W")return"WORK";if(token==="O")return"OFF";return token;});
+}
+async function savePattern(row){
+  var values=row?{code:row.code,name:row.name,department:row.department||"",mode:row.mode,work_days:row.work_days,rest_days:row.rest_days,custom_sequence:safeArray(row.custom_sequence).join(","),default_template:row.default_template||"",is_active:!!row.is_active}:{mode:"SIMPLE",work_days:5,rest_days:2,is_active:true};
+  var result=await JONE.dashboard.formModal({
+    title:row?"Edit shift pattern":"New shift pattern",submitText:row?"Save pattern":"Create pattern",wide:true,values:values,fields:patternFields(),
+    onSubmit:async function(payload){
+      var body={code:String(payload.code||"").trim().toUpperCase(),name:String(payload.name||"").trim(),department:String(payload.department||"").trim(),mode:payload.mode,work_days:parseInt(payload.work_days||1,10),rest_days:parseInt(payload.rest_days||0,10),is_active:!!payload.is_active};
+      if(payload.mode==="CUSTOM"){
+        body.custom_sequence=normalizeSequence(payload.custom_sequence);
+        if(!body.custom_sequence.length)throw new Error("A custom pattern needs a sequence such as WORK,WORK,OFF.");
+      }
+      if(payload.default_template)body.default_template=parseInt(payload.default_template,10);
+      if(body.mode==="SIMPLE"&&body.work_days<1)throw new Error("At least one consecutive working day is required.");
+      if(row){await window.API.update("shiftPatterns",row.id,body);}else{await window.API.create("shiftPatterns",body);}
+      return{message:"Shift pattern saved."};
+    }
+  });
+  if(result){JONE.ui.toast("Shift pattern saved.","success");loadPatterns();}
+}
+
+/* ───────────── Public holidays ───────────── */
+async function loadHolidays(){
+  var rows=document.querySelector("[data-wf-holiday-rows]");
+  if(!rows)return;
+  DATA.loading(rows);
+  try{
+    var response=await window.API.list("publicHolidays",{page_size:100}),items=OPS.listItems(response);
+    MS.holidays=items;
+    if(!items.length){DATA.empty(rows,"calendar","No public holidays recorded","Add the days this hotel treats as public holidays.",3);return;}
+    rows.innerHTML=items.map(function(row){return '<tr><td>'+JONE.esc(date(row.date))+'</td><td>'+JONE.esc(row.name)+'</td><td>'+JONE.dashboard.statusPill(row.is_active?"ACTIVE":"INACTIVE")+'</td></tr>';}).join("");
+  }catch(err){DATA.error(rows,"Public holidays couldn't be loaded",(err&&err.message)||"Please try again.",3);}
+}
+async function newHoliday(){
+  var result=await JONE.dashboard.formModal({
+    title:"Add public holiday",submitText:"Save holiday",
+    fields:[{name:"date",label:"Date",type:"date",required:true},{name:"name",label:"Holiday name",type:"text",required:true,maxlength:160}],
+    onSubmit:async function(values){await window.API.create("publicHolidays",{date:values.date,name:values.name});return{message:"Public holiday saved."};}
+  });
+  if(result){JONE.ui.toast("Public holiday saved.","success");loadHolidays();}
+}
+
+/* ───────────── Attendance dashboard ───────────── */
+function abParams(){
+  var params={page:AB.page,page_size:50};
+  var day=document.getElementById("wf-ab-date").value;
+  var month=document.getElementById("wf-ab-month").value;
+  if(month){params.month=month;}else if(day){params.date=day;}
+  var department=document.getElementById("wf-ab-department").value;
+  var status=document.getElementById("wf-ab-status").value;
+  var method=document.getElementById("wf-ab-method").value;
+  if(department)params.department=department;
+  if(status)params.attendance_status=status;
+  if(method)params.verification_method=method;
+  if(AB.staffId)params.staff_id=AB.staffId;
+  return params;
+}
+function methodLabel(value){return({SELF:"Self",FINGERPRINT:"Fingerprint",FACE:"Face",GPS:"GPS",MANUAL:"Manager",CORRECTION:"Corrected",TERMINAL:"Terminal","":"—"})[String(value||"").toUpperCase()]||"—";}
+function statusTone(status){return({PRESENT:"ACTIVE",LATE:"PENDING",ABSENT:"INACTIVE",OFF_DUTY:"CLOSED",ON_LEAVE:"RESERVED",HOLIDAY:"RESERVED",MISSING_CHECKOUT:"ATTENTION",UNSCHEDULED_PRESENT:"NEW",SCHEDULED:"PENDING"})[status]||status;}
+function hoursOf(minutes){if(minutes==null)return"—";var h=Math.floor(minutes/60),m=minutes%60;return h+"h "+pad2(m)+"m";}
+async function loadAttendanceBoard(){
+  var rows=document.querySelector("[data-wf-ab-rows]");
+  if(!rows)return;
+  DATA.loading(rows);
+  try{
+    var response=await window.API.list("attendanceDashboard",abParams());
+    var payload=(response&&response.data)||{},items=safeArray(payload.results);
+    AB.rows=items;AB.total=payload.count||items.length;
+    var counts={PRESENT:0,LATE:0,ABSENT:0,MISSING_CHECKOUT:0};
+    var off=0;
+    items.forEach(function(row){
+      var status=row.attendance_status;
+      if(counts[status]!=null)counts[status]+=1;
+      if(status==="OFF_DUTY"||status==="ON_LEAVE")off+=1;
+    });
+    ["PRESENT","LATE","ABSENT","MISSING_CHECKOUT"].forEach(function(key){var cell=document.querySelector('[data-wf-kpi="'+key+'"]');if(cell)cell.textContent=counts[key];});
+    var offCell=document.querySelector('[data-wf-kpi="OFF_DUTY+ON_LEAVE"]');if(offCell)offCell.textContent=off;
+    var note=document.querySelector("[data-wf-ab-note]");if(note)note.textContent="Grace period: "+(payload.grace_period_minutes==null?0:payload.grace_period_minutes)+" minutes (Attendance settings). "+AB.total+" rows in this view. Off days and approved leave are never counted as absences.";
+    if(payload.grace_period_minutes!=null&&SETTINGS.cached)SETTINGS.cached.grace_period_minutes=payload.grace_period_minutes;
+    if(!items.length){DATA.empty(rows,"clock","Nothing to show for these filters","Change the date, month, department or status filter. A month with no published schedule produces no scheduled rows.",10);renderAbPagination();return;}
+    rows.innerHTML=items.map(function(row){
+      var actions="";
+      if(row.record_reference){
+        actions='<button class="btn btn-sm btn-outline" type="button" data-wf-correction="'+escAttr(row.record_reference)+'" data-wf-correction-staff="'+escAttr(row.staff_name||"")+'">Correct</button>';
+      }else{
+        actions='<button class="btn btn-sm btn-outline" type="button" data-wf-record-for="'+row.staff_id+'" data-wf-record-name="'+escAttr(row.staff_name||"")+'">Record</button>';
+      }
+      return '<tr><td><strong>'+JONE.esc(row.staff_name||row.staff_email)+'</strong>'+(row.is_manual?'<br><small class="caption">manual</small>':"")+'</td>'+
+        '<td class="hide-sm">'+JONE.esc(row.department||"—")+'</td>'+
+        '<td>'+JONE.esc(date(row.date))+'</td>'+
+        '<td>'+JONE.esc(row.scheduled_start_at?dateTime(row.scheduled_start_at):"—")+'</td>'+
+        '<td>'+JONE.dashboard.statusPill(statusTone(row.attendance_status),String(row.attendance_label||row.attendance_status||""))+(row.late_minutes?'<br><small class="caption">'+JONE.esc(row.late_minutes)+' min late</small>':"")+'</td>'+
+        '<td>'+JONE.esc(row.clock_in_at?dateTime(row.clock_in_at):"—")+'</td>'+
+        '<td class="hide-sm">'+JONE.esc(row.clock_out_at?dateTime(row.clock_out_at):"—")+'</td>'+
+        '<td class="hide-sm">'+JONE.esc(methodLabel(row.verification_method))+'</td>'+
+        '<td class="hide-sm">'+JONE.esc(hoursOf(row.worked_minutes))+'</td>'+
+        '<td>'+actions+'</td></tr>';
+    }).join("");
+    renderAbPagination();
+  }catch(err){DATA.error(rows,"The attendance dashboard couldn't be loaded",(err&&err.message)||"Please try again in a moment.",10);}
+}
+function renderAbPagination(){
+  var mount=document.querySelector("[data-wf-ab-pagination]");
+  if(!mount)return;
+  var pages=Math.max(1,Math.ceil(AB.total/50));
+  mount.innerHTML="";
+  if(pages<=1)return;
+  var prev=JONE.el("button",{class:"btn btn-sm btn-outline",type:"button",textContent:"Previous"});prev.disabled=AB.page<=1;
+  var label=JONE.el("span",{class:"caption",textContent:"Page "+AB.page+" of "+pages});
+  var next=JONE.el("button",{class:"btn btn-sm btn-outline",type:"button",textContent:"Next"});next.disabled=AB.page>=pages;
+  prev.addEventListener("click",function(){if(AB.page>1){AB.page-=1;loadAttendanceBoard();}});
+  next.addEventListener("click",function(){if(AB.page<pages){AB.page+=1;loadAttendanceBoard();}});
+  mount.appendChild(prev);mount.appendChild(label);mount.appendChild(next);
+}
+async function correctRecord(reference,staffName){
+  try{
+    var body=JONE.el("div",{class:"loading-skeleton",textContent:"Loading corrections…"});
+    JONE.ui.modal.open({title:"Attendance corrections · "+(staffName||reference),body:body,size:"modal-lg"});
+    var response=await window.API.list("attendance",{search:reference,page_size:1});
+    var record=OPS.listItems(response)[0];
+    var existing=[];
+    try{
+      var correctionBody=(await window.API.request(window.APP_CONFIG.API_ENDPOINTS.attendance.replace(/\/$/,"")+"/"+encodeURIComponent(reference)+"/corrections/")).data;
+      existing=Array.isArray(correctionBody)?correctionBody:safeArray(correctionBody&&correctionBody.data);
+    }catch(_){existing=[];}
+    var history=existing.length?'<div class="wf-day-list" style="margin-top:.75rem">'+existing.map(function(row){return '<div class="wf-day-row"><span><strong>'+JONE.esc(dateTime(row.created_at))+'</strong><small>'+JONE.esc(row.reason)+' · '+JONE.esc(row.corrected_by_email||"—")+'</small></span></div>';}).join("")+'</div>':'<p class="caption muted">No corrections have been applied to this record.</p>';
+    body.innerHTML='<dl class="profile-grid"><div><dt>Original clock-in</dt><dd>'+JONE.esc(record&&record.clock_in_at?dateTime(record.clock_in_at):"—")+'</dd></div><div><dt>Original clock-out</dt><dd>'+JONE.esc(record&&record.clock_out_at?dateTime(record.clock_out_at):"—")+'</dd></div><div><dt>Method</dt><dd>'+JONE.esc(methodLabel(record&&record.verification_method))+'</dd></div><div><dt>Status</dt><dd>'+JONE.dashboard.statusPill(record?record.status:"")+'</dd></div></dl><h4>Correction history</h4>'+history;
+    var form=JONE.el("div",{class:"field",style:"margin-top:1rem"});
+    form.innerHTML='<div class="field"><label class="field-label" for="wf-corr-in">Corrected clock-in</label><input class="input" id="wf-corr-in" type="datetime-local" value="'+(record&&record.clock_in_at?String(record.clock_in_at).slice(0,16):"")+'"></div><div class="field"><label class="field-label" for="wf-corr-out">Corrected clock-out</label><input class="input" id="wf-corr-out" type="datetime-local" value="'+(record&&record.clock_out_at?String(record.clock_out_at).slice(0,16):"")+'"></div><div class="field"><label class="field-label" for="wf-corr-reason">Reason (at least 10 characters)</label><textarea class="textarea" id="wf-corr-reason" rows="3" placeholder="e.g. staff forgot to clock out at end of night shift"></textarea></div><div class="row-actions"><button class="btn btn-sm btn-accent" type="button" data-wf-corr-save>Apply correction</button></div>';
+    body.appendChild(form);
+    form.querySelector("[data-wf-corr-save]").addEventListener("click",async function(){
+      var inValue=document.getElementById("wf-corr-in").value,outValue=document.getElementById("wf-corr-out").value;
+      var reason=document.getElementById("wf-corr-reason").value.trim();
+      if(reason.length<10){JONE.ui.toast("Give a reason of at least 10 characters.","error");return;}
+      var payload={reason:reason};
+      if(inValue)payload.clock_in_at=new Date(inValue).toISOString();
+      if(outValue)payload.clock_out_at=new Date(outValue).toISOString();
+      try{
+        await window.API.request(window.APP_CONFIG.API_ENDPOINTS.attendance.replace(/\/$/,"")+"/"+encodeURIComponent(reference)+"/correct/",{method:"POST",body:payload});
+        JONE.ui.toast("Correction applied. The original values are preserved.","success");
+        JONE.ui.modal.close();
+        loadAttendanceBoard();
+      }catch(err){JONE.ui.toast((err&&err.message)||"The correction could not be applied.","error");}
+    });
+  }catch(err){JONE.ui.toast((err&&err.message)||"That record could not be opened.","error");}
+}
+
+/* ───────────── Manual attendance recording ───────────── */
+function localDateTimeNow(){var d=new Date();return d.getFullYear()+"-"+pad2(d.getMonth()+1)+"-"+pad2(d.getDate())+"T"+pad2(d.getHours())+":"+pad2(d.getMinutes());}
+function focusManualForm(staffId,staffName){
+  activate("record");
+  if(staffId){
+    MAN.staff={id:staffId,name:staffName||("Staff #"+staffId)};
+    var mount=document.querySelector("[data-wf-manual-picker]");
+    if(mount)mount.innerHTML='<p class="caption" style="margin:.35rem 0">Selected: <strong>'+JONE.esc(MAN.staff.name)+'</strong> <button class="btn btn-sm btn-ghost" type="button" data-wf-manual-clear>Change</button></p>';
+  }
+  if(!document.getElementById("wf-manual-time").value)document.getElementById("wf-manual-time").value=localDateTimeNow();
+  var card=document.querySelector('[data-wf-panel="record"]');
+  if(card&&card.scrollIntoView)card.scrollIntoView({behavior:"smooth",block:"start"});
+}
+async function submitManual(){
+  if(!MAN.staff){JONE.ui.toast("Choose the staff member first.","error");return;}
+  var action=document.getElementById("wf-manual-action").value;
+  var when=document.getElementById("wf-manual-time").value;
+  var reason=document.getElementById("wf-manual-reason").value.trim();
+  if(!when){JONE.ui.toast("Enter the attendance time.","error");return;}
+  if(reason.length<10){JONE.ui.toast("Give a reason of at least 10 characters.","error");return;}
+  if(!MAN.key||document.getElementById("wf-manual-duplicate-ok").checked){
+    MAN.key=OPS.newIdempotencyKey("manual-attendance");
+  }
+  try{
+    await window.API.create("attendanceManual",{staff_id:MAN.staff.id,action:action,occurred_at:new Date(when).toISOString(),reason:reason,idempotency_key:MAN.key});
+    JONE.ui.toast("Attendance recorded on behalf of "+MAN.staff.name+".","success");
+    MAN.key="";document.getElementById("wf-manual-reason").value="";document.getElementById("wf-manual-time").value=localDateTimeNow();
+    loadAttendanceBoard();
+  }catch(err){JONE.ui.toast((err&&err.message)||"The attendance record could not be created.","error");}
+}
+
+/* ───────────── Attendance settings ───────────── */
+async function loadSettings(){
+  var state=document.querySelector("[data-wf-st-state]");
+  try{
+    var settings=(await window.API.request(window.APP_CONFIG.API_ENDPOINTS.attendanceSettings)).data||{};
+    SETTINGS.cached=settings;
+    var form=document.querySelector("[data-wf-settings-form]"),rules=document.querySelector("[data-wf-settings-rules]");
+    ["enable_self_attendance","enable_fingerprint","enable_face","enable_gps","enable_manager_record"].forEach(function(name){var input=form&&form.elements[name];if(input)input.checked=!!settings[name];});
+    ["grace_period_minutes","hotel_latitude","hotel_longitude","gps_radius_meters"].forEach(function(name){var input=rules&&rules.elements[name];if(input)input.value=settings[name]==null?"":settings[name];});
+    if(rules&&rules.elements.enforce_gps_radius)rules.elements.enforce_gps_radius.checked=!!settings.enforce_gps_radius;
+    if(state)state.textContent=settings.updated_by_email?("Last saved by "+settings.updated_by_email+" · "+dateTime(settings.updated_at)):"Current settings";
+  }catch(err){if(state)state.textContent="Settings couldn't be loaded.";JONE.ui.toast((err&&err.message)||"Attendance settings couldn't be loaded.","error");}
+}
+async function saveSettings(){
+  var form=document.querySelector("[data-wf-settings-form]"),rules=document.querySelector("[data-wf-settings-rules]");
+  var payload={};
+  ["enable_self_attendance","enable_fingerprint","enable_face","enable_gps","enable_manager_record"].forEach(function(name){payload[name]=!!(form&&form.elements[name]&&form.elements[name].checked);});
+  if(rules){
+    payload.enforce_gps_radius=!!(rules.elements.enforce_gps_radius&&rules.elements.enforce_gps_radius.checked);
+    var grace=rules.elements.grace_period_minutes.value;
+    if(grace!=="")payload.grace_period_minutes=parseInt(grace,10);
+    var lat=rules.elements.hotel_latitude.value,lon=rules.elements.hotel_longitude.value,radius=rules.elements.gps_radius_meters.value;
+    if(lat!=="")payload.hotel_latitude=lat;
+    if(lon!=="")payload.hotel_longitude=lon;
+    if(radius!=="")payload.gps_radius_meters=parseInt(radius,10);
+  }
+  if(payload.enforce_gps_radius&&(payload.hotel_latitude==null&&!SETTINGS.cached?.hotel_latitude)){JONE.ui.toast("Set the hotel position before enforcing the radius.","error");return;}
+  try{
+    await window.API.request(window.APP_CONFIG.API_ENDPOINTS.attendanceSettings,{method:"PATCH",body:payload});
+    JONE.ui.toast("Attendance settings saved.","success");
+    loadSettings();
+  }catch(err){JONE.ui.toast((err&&err.message)||"Only an administrator can save attendance settings.","error");}
+}
+
+/* ───────────── My schedule (published roster) ───────────── */
+var MY={page:1};
+async function loadMySchedule(page){
+  if(page)MY.page=page;
+  var rows=document.querySelector("[data-wf-my-rows]");
+  if(!rows)return;
+  DATA.loading(rows);
+  try{
+    var meta=monthMeta(document.getElementById("wf-my-month").value);
+    var response=await window.API.list("mySchedule",{year:meta.year,month:meta.month,page:MY.page,page_size:50});
+    var items=OPS.listItems(response);
+    if(!items.length){DATA.empty(rows,"calendar","No published schedule for "+prettyMonth(meta),"Once your manager publishes the roster for this month it appears here.",6);return;}
+    rows.innerHTML=items.map(function(row){
+      var when=new Date(row.date+"T00:00:00");
+      var dow=when.toLocaleDateString("en-NG",{weekday:"short"});
+      return '<tr><td>'+JONE.esc(date(row.date))+'</td><td>'+JONE.esc(dow)+'</td><td>'+dayTypePill(row.day_type)+'</td><td>'+JONE.esc(row.template_code||"—")+'</td><td class="hide-sm">'+JONE.esc(row.start_time?time12(row.start_time):"—")+'</td><td class="hide-sm">'+JONE.esc(row.end_time?time12(row.end_time):"—")+'</td></tr>';
+    }).join("");
+    JONE.dashboard.renderPagination(document.querySelector("[data-wf-my-pagination]"),response&&response.pagination,{onPage:function(next){loadMySchedule(next);}});
+  }catch(err){DATA.error(rows,"Your schedule couldn't be loaded",(err&&err.message)||"Please try again in a moment.",6);}
+}
+
+/* ───────────── Wiring ───────────── */
+(function wireSchedulingTools(){
+  document.querySelectorAll("[data-wf-ms-open]").forEach(function(button){button.addEventListener("click",openMonthlySchedule);});
+  document.querySelectorAll("[data-wf-ms-generate]").forEach(function(button){button.addEventListener("click",generateMonth);});
+  document.querySelectorAll("[data-wf-ms-publish]").forEach(function(button){button.addEventListener("click",publishMonth);});
+  document.querySelectorAll("[data-wf-ms-export]").forEach(function(button){button.addEventListener("click",function(){exportMonth(button.getAttribute("data-wf-ms-export"));});});
+  document.querySelectorAll("[data-wf-ms-history-refresh]").forEach(function(button){button.addEventListener("click",loadHistory);});
+  document.querySelectorAll("[data-wf-pattern-new]").forEach(function(button){button.addEventListener("click",function(){savePattern(null);});});
+  document.querySelectorAll("[data-wf-holiday-new]").forEach(function(button){button.addEventListener("click",newHoliday);});
+  document.querySelector("[data-wf-pattern-rows]")&&document.querySelector("[data-wf-pattern-rows]").addEventListener("click",function(event){var button=event.target.closest("[data-wf-pattern-edit]");if(!button)return;var row=MS.patterns.filter(function(item){return String(item.id)===button.getAttribute("data-wf-pattern-edit");})[0];if(row)savePattern(row);});
+  document.querySelector("[data-wf-calendar]")&&document.querySelector("[data-wf-calendar]").addEventListener("click",function(event){var cell=event.target.closest("[data-wf-cal-day]");if(cell)openDayPanel(cell.getAttribute("data-wf-cal-day"));});
+  document.querySelector("[data-wf-ms-history]")&&document.querySelector("[data-wf-ms-history]").addEventListener("click",function(event){var button=event.target.closest("[data-wf-ms-open-ref]");if(button)viewSchedule(button.getAttribute("data-wf-ms-open-ref"));});
+  document.querySelectorAll("[data-wf-ab-apply],[data-wf-ab-refresh]").forEach(function(button){button.addEventListener("click",function(){AB.page=1;loadAttendanceBoard();});});
+  document.querySelectorAll("[data-wf-settings-save]").forEach(function(button){button.addEventListener("click",saveSettings);});
+  document.querySelectorAll("[data-wf-my-apply]").forEach(function(button){button.addEventListener("click",function(){MY.page=1;loadMySchedule();});});
+  var abRows=document.querySelector("[data-wf-ab-rows]");
+  if(abRows)abRows.addEventListener("click",function(event){
+    var correction=event.target.closest("[data-wf-correction]");
+    if(correction){correctRecord(correction.getAttribute("data-wf-correction"),correction.getAttribute("data-wf-correction-staff"));return;}
+    var record=event.target.closest("[data-wf-record-for]");
+    if(record)focusManualForm(record.getAttribute("data-wf-record-for"),record.getAttribute("data-wf-record-name"));
+  });
+  document.querySelectorAll("[data-wf-manual-save]").forEach(function(button){button.addEventListener("click",submitManual);});
+  document.querySelector("[data-wf-manual-picker]")&&document.querySelector("[data-wf-manual-picker]").addEventListener("click",function(event){if(event.target.closest("[data-wf-manual-clear]")){MAN.staff=null;MAN.key="";var mount=document.querySelector("[data-wf-manual-picker]");if(mount)renderManualPicker(mount);}});
+})();
+function renderManualPicker(mount){
+  var picker=OPS.searchPicker({name:"staff_id",label:"Staff member",required:true,resource:"staffDirectory",placeholder:"Search by name, email or employee code",display:function(row){return (row.full_name||row.email)+" · "+human(row.role);},onSelect:function(row){MAN.staff=row?{id:row.id,name:row.full_name||row.email}:null;MAN.key="";}});
+  if(picker&&typeof picker.render==="function"){var fakeForm=document.createElement("form");picker.render(mount,fakeForm);}
+}
+
 async function clock(action){var deskHeaders=(window.Auth&&typeof window.Auth.desktopHeaders==="function")?window.Auth.desktopHeaders():{};var opts=Object.keys(deskHeaders).length?{headers:deskHeaders}:{};try{await window.API.create("attendanceClock",{action:action,idempotency_key:OPS.newIdempotencyKey("attendance-"+String(action).toLowerCase())},opts);JONE.ui.toast(human(action)+" recorded.","success");loadAttendance(1);}catch(err){JONE.ui.toast((err&&err.message)||"The attendance action couldn't be recorded.","error");loadAttendance();}}
 async function viewAttendance(reference){var body=JONE.el("div",{class:"loading-skeleton",textContent:"Loading attendance record…"});JONE.ui.modal.open({title:"Attendance "+reference,body:body,size:"modal-lg"});try{var record=(await window.API.getOne("attendance",reference)).data||{};body.innerHTML='<dl class="profile-grid"><div><dt>Staff</dt><dd>'+JONE.esc(record.staff_name||record.staff_email)+'</dd></div><div><dt>Status</dt><dd>'+JONE.dashboard.statusPill(record.status)+'</dd></div><div><dt>Clock in</dt><dd>'+JONE.esc(dateTime(record.clock_in_at))+'</dd></div><div><dt>Clock out</dt><dd>'+JONE.esc(dateTime(record.clock_out_at))+'</dd></div><div><dt>Break minutes</dt><dd>'+JONE.esc(record.accumulated_break_minutes||0)+'</dd></div><div><dt>Worked minutes</dt><dd>'+JONE.esc(record.worked_minutes==null?"—":record.worked_minutes)+'</dd></div></dl><h4>Immutable event history</h4><div class="timeline">'+(record.events||[]).map(function(event){return '<div class="timeline-item"><strong>'+JONE.esc(human(event.type))+'</strong><span>'+JONE.esc(dateTime(event.occurred_at))+(event.actor_email?" · "+JONE.esc(event.actor_email):"")+'</span></div>';}).join("")+'</div>'; }catch(err){body.innerHTML='<div class="empty-state"><h3>Attendance record unavailable</h3><p>'+JONE.esc((err&&err.message)||"Please try again.")+'</p></div>';}}
 async function loadLeave(page){if(page!=null)setPage("leave",page);DATA.loading(leaveRows);try{var params={page:currentPage("leave"),page_size:JONE.dashboard.pageSize()},status=document.getElementById("wf-leave-status").value;if(status)params.status=status;var response=await window.API.list("leaveRequests",params),items=OPS.listItems(response);if(!items.length){DATA.empty(leaveRows,"calendar","No leave requests found","Request leave when you need time away, or change the filter.",7);}else{leaveRows.innerHTML=items.map(function(row){var controls='<button class="btn btn-sm btn-outline" type="button" data-wf-leave-view="'+JONE.esc(row.reference)+'">View</button>';if(row.status==="PENDING"&&isManager&&String(row.staff)!==String(me.id))controls+='<button class="btn btn-sm btn-accent" type="button" data-wf-leave-review="'+JONE.esc(row.reference)+'">Review</button>';if(["PENDING","APPROVED"].includes(row.status)&&(String(row.staff)===String(me.id)||isManager))controls+='<button class="btn btn-sm btn-outline" type="button" data-wf-leave-cancel="'+JONE.esc(row.reference)+'">Cancel</button>';return '<tr><td><strong>'+JONE.esc(row.reference)+'</strong><br><small class="caption">'+JONE.esc(row.reason||"—")+'</small></td><td>'+JONE.esc(row.staff_name||row.staff_email)+'</td><td>'+JONE.esc(date(row.start_date))+" – "+JONE.esc(date(row.end_date))+'</td><td>'+JONE.esc(human(row.type))+'</td><td>'+JONE.dashboard.statusPill(row.status)+'</td><td class="hide-sm">'+JONE.esc(row.reviewer_email||"—")+'</td><td><div class="row-actions">'+controls+'</div></td></tr>';}).join("");}renderPager("[data-wf-leave-pagination]",items,response,loadLeave,"leave");}catch(err){DATA.error(leaveRows,"Leave requests couldn't be loaded",(err&&err.message)||"Please try again in a moment.",7);}}
@@ -222,7 +918,11 @@ async function loadProfiles(page){if(page!=null)setPage("profiles",page);DATA.lo
 function profileFields(){return[{name:"department",label:"Department",type:"text"},{name:"job_title",label:"Job title",type:"text"},{name:"employment_start",label:"Employment start",type:"date"},{name:"employment_status",label:"Employment status",type:"select",required:true,options:[{value:"ACTIVE",label:"Active"},{value:"ON_LEAVE",label:"On leave"},{value:"SUSPENDED",label:"Suspended"},{value:"INACTIVE",label:"Inactive"}]},{name:"notes",label:"Employment notes",type:"textarea",rows:3}];}
 async function newProfile(){var fields=[userPicker("user_id","Staff member",true)].concat(profileFields().filter(function(field){return field.name!=="employment_status";}));var result=await JONE.dashboard.formModal({title:"Add operational staff profile",submitText:"Create profile",wide:true,fields:fields,onSubmit:async function(values){await window.API.create("staffProfiles",OPS.omitEmpty(values));return{message:"Staff profile created."};}});if(result){JONE.ui.toast("Staff profile created.","success");loadProfiles(1);}}
 async function editProfile(id){var profile=state.profileCache[String(id)];if(!profile){JONE.ui.toast("Profile details are no longer available; refresh the list.","error");return;}var result=await JONE.dashboard.formModal({title:"Edit operational profile",submitText:"Save profile",wide:true,values:profile,fields:profileFields(),onSubmit:async function(values){await window.API.update("staffProfiles",id,values);return{message:"Staff profile updated."};}});if(result){JONE.ui.toast("Staff profile updated.","success");loadProfiles();}}
-function activate(tab){if(tab==="reception-terminal"&&!deskTerminal)return;if((tab==="shifts"||tab==="profiles")&&!isManager)return;state.tab=tab;document.querySelectorAll("[data-wf-panel]").forEach(function(panel){panel.hidden=panel.getAttribute("data-wf-panel")!==tab;});document.querySelectorAll("[data-wf-tab]").forEach(function(button){var active=button.getAttribute("data-wf-tab")===tab;button.classList.toggle("is-active",active);button.classList.toggle("btn-outline",!active);button.setAttribute("aria-selected",active?"true":"false");});if(tab==="attendance")loadAttendance();if(tab==="leave")loadLeave();if(tab==="payslips")loadPayslips();if(tab==="shifts"){loadShifts();loadTemplates();}if(tab==="profiles")loadProfiles();}
+function activate(tab){if(tab==="reception-terminal"&&!deskTerminal)return;if((tab==="shifts"||tab==="profiles"||tab==="schedule"||tab==="settings")&&!isManager)return;if(tab==="attendance-board"&&!(canViewTeam||(window.Auth&&window.Auth.hasAnyRole&&window.Auth.hasAnyRole(["admin","general_manager"]))))return;state.tab=tab;document.querySelectorAll("[data-wf-panel]").forEach(function(panel){panel.hidden=panel.getAttribute("data-wf-panel")!==tab;});document.querySelectorAll("[data-wf-tab]").forEach(function(button){var active=button.getAttribute("data-wf-tab")===tab;button.classList.toggle("is-active",active);button.classList.toggle("btn-outline",!active);button.setAttribute("aria-selected",active?"true":"false");});if(tab==="attendance")loadAttendance();if(tab==="leave")loadLeave();if(tab==="payslips")loadPayslips();if(tab==="shifts"){loadShifts();loadTemplates();}if(tab==="profiles")loadProfiles();
+  if(tab==="schedule"){loadPatterns();loadHolidays();loadHistory();if(MS.schedule)loadCalendar();}
+  if(tab==="attendance-board")loadAttendanceBoard();
+  if(tab==="settings")loadSettings();
+  if(tab==="my-schedule")loadMySchedule();}
 async function loadPayslips(page){if(page!=null)setPage("payslips",page);var rows=document.querySelector("[data-wf-payslip-rows]");if(!rows)return;DATA.loading(rows);try{var response=await window.API.list("myPayslips",{page:currentPage("payslips"),page_size:JONE.dashboard.pageSize()},{cache:"no-store"}),items=OPS.listItems(response);if(!items.length){DATA.empty(rows,"creditCard","No approved payslips yet","Your payslip appears here after payroll is approved. Approval is not the same as payment.",7);}else{rows.innerHTML=items.map(function(row){return '<tr><td><strong>'+JONE.esc(row.period_reference||"")+'</strong><br><small>'+JONE.esc(date(row.period_starts_on))+' – '+JONE.esc(date(row.period_ends_on))+'</small></td><td>'+JONE.esc(row.gross_pay||"—")+'</td><td>'+JONE.esc(row.deductions_total||"—")+'</td><td>'+JONE.esc(row.net_pay||"—")+'</td><td>'+JONE.esc(row.salary_amount_paid||"—")+'</td><td>'+JONE.esc(row.salary_balance||"—")+'</td><td><button class="btn btn-sm btn-outline" type="button" data-wf-payslip-download="'+JONE.esc(row.period_reference)+'">Download</button></td></tr>';}).join("");}renderPager("[data-wf-payslip-pagination]",items,response,loadPayslips,"payslips");}catch(err){DATA.error(rows,"Payslips couldn't be loaded",(err&&err.message)||"Please try again in a moment.",7);}}
 async function downloadPayslip(reference){try{var blob=await window.API.getBlob(window.APP_CONFIG.API_ENDPOINTS.payrollPayslips+encodeURIComponent(reference)+"/",{cache:"no-store"});var url=URL.createObjectURL(blob);var a=document.createElement("a");a.href=url;a.download="payslip-"+reference+".pdf";document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);}catch(err){JONE.ui.toast((err&&err.message)||"Payslip download failed.","error");}}
 document.querySelectorAll("[data-wf-tab]").forEach(function(button){button.addEventListener("click",function(){activate(button.getAttribute("data-wf-tab"));});});
@@ -230,6 +930,18 @@ document.querySelector("[data-wf-payslip-refresh]")&&document.querySelector("[da
 document.querySelector("[data-wf-payslip-rows]")&&document.querySelector("[data-wf-payslip-rows]").addEventListener("click",function(event){var b=event.target.closest("[data-wf-payslip-download]");if(b)downloadPayslip(b.getAttribute("data-wf-payslip-download"));});document.querySelector("[data-wf-attendance-refresh]").addEventListener("click",function(){loadAttendance();});document.querySelector("[data-wf-attendance-apply]").addEventListener("click",function(){loadAttendance(1);});document.getElementById("wf-attendance-date").addEventListener("change",function(){loadAttendance(1);});document.getElementById("wf-attendance-status").addEventListener("change",function(){if(this.value==="OPEN")// Show genuine history initially; selecting a date narrows it explicitly.
 loadAttendance(1);});document.getElementById("wf-attendance-scope").addEventListener("change",function(){scopeSelect.dataset.userChoice="1";loadAttendance(1);});document.querySelector("[data-wf-clock-actions]").addEventListener("click",function(event){var button=event.target.closest("button");if(button&&button.dataset.wfClock)clock(button.dataset.wfClock);});document.querySelector("[data-wf-new-leave]").addEventListener("click",newLeave);document.querySelector("[data-wf-leave-apply]").addEventListener("click",function(){loadLeave(1);});document.getElementById("wf-leave-status").addEventListener("change",function(){loadLeave(1);});document.querySelector("[data-wf-new-shift]").addEventListener("click",newShift);document.querySelector("[data-wf-shift-apply]").addEventListener("click",function(){loadShifts(1);});document.getElementById("wf-shift-status").addEventListener("change",function(){loadShifts(1);});document.querySelector("[data-wf-new-template]").addEventListener("click",newTemplate);document.querySelector("[data-wf-new-profile]").addEventListener("click",newProfile);document.querySelector("[data-wf-profile-apply]").addEventListener("click",function(){loadProfiles(1);});document.getElementById("wf-profile-status").addEventListener("change",function(){loadProfiles(1);});document.getElementById("wf-profile-search").addEventListener("input",JONE.debounce(function(){loadProfiles(1);},350));
 document.getElementById("wf-attendance-search").addEventListener("input",JONE.debounce(function(){loadAttendance(1);},300));
+(function initSchedulingDefaults(){
+  var monthField=document.getElementById("wf-ms-month");if(monthField)monthField.value=isoMonth();
+  var myMonth=document.getElementById("wf-my-month");if(myMonth)myMonth.value=isoMonth();
+  var boardDate=document.getElementById("wf-ab-date");if(boardDate)boardDate.value=hotelToday();
+  loadDepartmentChoices();
+  var pickerMount=document.querySelector("[data-wf-ab-picker]");if(pickerMount)renderAbStaffPicker(pickerMount);
+  var manualMount=document.querySelector("[data-wf-manual-picker]");if(manualMount)renderManualPicker(manualMount);
+})();
+function renderAbStaffPicker(mount){
+  var picker=OPS.searchPicker({name:"staff_id",label:"Staff member",required:false,resource:"staffDirectory",placeholder:"Any staff member",display:function(row){return (row.full_name||row.email)+" · "+human(row.role);},onSelect:function(row){AB.staffId=row?row.id:"";}});
+  if(picker&&typeof picker.render==="function"){var fakeForm=document.createElement("form");picker.render(mount,fakeForm);}
+}
 attendanceRows.addEventListener("click",function(event){var button=event.target.closest("button");if(button&&button.dataset.wfAttendanceView)viewAttendance(button.dataset.wfAttendanceView);});leaveRows.addEventListener("click",function(event){var button=event.target.closest("button");if(!button)return;if(button.dataset.wfLeaveView)viewLeave(button.dataset.wfLeaveView);else if(button.dataset.wfLeaveReview)reviewLeave(button.dataset.wfLeaveReview);else if(button.dataset.wfLeaveCancel)cancelLeave(button.dataset.wfLeaveCancel);});shiftRows.addEventListener("click",function(event){var button=event.target.closest("button");if(!button)return;if(button.dataset.wfShiftView)viewShift(button.dataset.wfShiftView);else if(button.dataset.wfShiftCancel)cancelShift(button.dataset.wfShiftCancel);});templateRows.addEventListener("click",function(event){var button=event.target.closest("button");if(button&&button.dataset.wfTemplateEdit)editTemplate(button.dataset.wfTemplateEdit);});profileRows.addEventListener("click",function(event){var button=event.target.closest("button");if(button&&button.dataset.wfProfileEdit)editProfile(button.dataset.wfProfileEdit);});
 /* Coming back to this screen — a tab switch or the window regaining focus —
    re-reads attendance, so a clock-in recorded elsewhere (the workstation

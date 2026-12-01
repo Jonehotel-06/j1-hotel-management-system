@@ -188,7 +188,11 @@
     /* People. */
     "workforce.html": { roles: ["admin", "general_manager", "accountant",
       "procurement_officer", "chef", "kitchen_assistant", "waiter", "porter",
-      "receptionist", "housekeeping", "storekeeper", "security"] },
+      "receptionist", "housekeeping", "storekeeper", "security",
+      /* Additive departments: Supervisor and Laundry staff clock in and read
+         their own roster here. Department membership grants no extra rights —
+         Supervisor never becomes an administrator by being on this list. */
+      "supervisor", "laundry"] },
     "staff.html": { roles: ["admin", "general_manager"] },
     "staff-profile.html": { roles: ["admin", "general_manager", "procurement_officer"] },
 

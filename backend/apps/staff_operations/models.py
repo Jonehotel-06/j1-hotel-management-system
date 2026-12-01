@@ -89,6 +89,12 @@ class StaffProfile(TimeStampedModel):
     default_shift_template = models.ForeignKey(
         "ShiftTemplate", null=True, blank=True, on_delete=models.SET_NULL, related_name="default_staff_profiles"
     )
+    # Per-staff work/rest cycle (2-on/1-off, 3-on/1-off, 5-on/2-off, custom …).
+    # Blank keeps the department's pattern, which keeps the hotel-wide one:
+    # the system never forces one pattern on every employee.
+    shift_pattern = models.ForeignKey(
+        "ShiftPattern", null=True, blank=True, on_delete=models.SET_NULL, related_name="staff_profiles"
+    )
     assigned_workstation = models.ForeignKey(
         "accounts.Workstation", null=True, blank=True, on_delete=models.SET_NULL, related_name="assigned_staff_profiles"
     )
@@ -155,6 +161,10 @@ class ShiftAssignment(TimeStampedModel):
     department = models.CharField(max_length=120, blank=True, default="", db_index=True)
     location = models.CharField(max_length=120, blank=True, default="")
     assigned_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="shifts_assigned")
+    monthly_schedule = models.ForeignKey(
+        "MonthlySchedule", null=True, blank=True, on_delete=models.SET_NULL, related_name="shift_assignments",
+        help_text="Set when this shift was materialised from a published monthly schedule.",
+    )
     cancelled_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="shifts_cancelled")
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancellation_reason = models.CharField(max_length=500, blank=True, default="")
@@ -217,6 +227,23 @@ class AttendanceRecord(TimeStampedModel):
     accumulated_break_minutes = models.PositiveIntegerField(default=0)
     worked_minutes = models.PositiveIntegerField(null=True, blank=True)
     last_event_at = models.DateTimeField(db_index=True)
+    # --- Alternative-attendance evidence (additive; existing rows default safely) ---
+    verification_method = models.CharField(
+        max_length=20, blank=True, default="", db_index=True,
+        help_text="SELF / GPS / FACE / FINGERPRINT / MANUAL / CORRECTION. Blank = legacy terminal record.",
+    )
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="attendance_recorded_for_others",
+        help_text="Who recorded this record when it was not the staff member themselves (manager-recorded).",
+    )
+    is_manual = models.BooleanField(default=False, db_index=True,
+                                    help_text="True when a manager/supervisor recorded this attendance by hand.")
+    gps_latitude = models.DecimalField(max_digits=10, decimal_places=7, null=True, blank=True)
+    gps_longitude = models.DecimalField(max_digits=10, decimal_places=7, null=True, blank=True)
+    gps_accuracy_meters = models.PositiveIntegerField(null=True, blank=True)
+    location_within_radius = models.BooleanField(null=True, blank=True,
+                                                 help_text="GPS result at clock-in. Null = GPS not used. GPS is supporting evidence, never proof of presence.")
 
     class Meta:
         ordering = ["-clock_in_at", "-pk"]
@@ -547,3 +574,11 @@ from .biometric_models import (  # noqa: E402,F401
 from .reader_agent_models import (  # noqa: E402,F401
     ReaderAgent, ReaderAgentEvent, ReaderAgentSession, ReaderAgentTemplate,
 )
+
+# Flexible patterns + monthly scheduling (additive; existing shifts untouched).
+from .scheduling_models import (  # noqa: E402,F401
+    MonthlySchedule, MonthlyScheduleEntry, PublicHoliday, ShiftPattern,
+)
+
+# Centralised attendance settings + correction audit trail.
+from .attendance_settings_models import AttendanceCorrection, AttendanceSettings  # noqa: E402,F401

@@ -1,9 +1,11 @@
 """ONE standard role per department — the single source of truth.
 
-APPROVED 11-DEPARTMENT / 11-ROLE ARCHITECTURE
+APPROVED 13-DEPARTMENT / 13-ROLE ARCHITECTURE
 =============================================
 Active staff departments and assignable staff roles are consolidated to the
-exact 11 owner-approved operational teams (each with ONE standard staff role):
+owner-approved operational teams (each with ONE standard staff role).
+The original 11 teams are preserved unchanged; Supervisor and Laundry were
+added for hotel operations (monthly scheduling / attendance upgrade):
 
 1. General Manager           (``MANAGEMENT``         ↔ ``GENERAL_MANAGER``)
 2. Accountant                (``ACCOUNTS``           ↔ ``ACCOUNTANT``)
@@ -16,6 +18,8 @@ exact 11 owner-approved operational teams (each with ONE standard staff role):
 9. Housekeepers              (``HOUSEKEEPING``       ↔ ``HOUSEKEEPING``)
 10. Store Keeper             (``INVENTORY``          ↔ ``STOREKEEPER``)
 11. Security                 (``SECURITY``           ↔ ``SECURITY``)
+12. Supervisor               (``SUPERVISOR``         ↔ ``SUPERVISOR``)
+13. Laundry                  (``LAUNDRY``            ↔ ``LAUNDRY``)
 
 System non-departmental accounts:
 * ``ADMIN`` — Hotel Owner / System Superuser (global oversight, non-employee).
@@ -58,6 +62,8 @@ DEPARTMENT_ROLES: dict[str, str] = {
     Workstation.Department.HOUSEKEEPING: User.Role.HOUSEKEEPING,
     Workstation.Department.INVENTORY: User.Role.STOREKEEPER,
     Workstation.Department.SECURITY: User.Role.SECURITY,
+    Workstation.Department.SUPERVISOR: User.Role.SUPERVISOR,
+    Workstation.Department.LAUNDRY: User.Role.LAUNDRY,
 }
 
 #: Historical departmental titles retired for NEW assignments, mapped to the
@@ -148,7 +154,7 @@ GLOBAL_ROLES = frozenset({User.Role.ADMIN})
 CROSS_DEPARTMENT_OVERSIGHT_ROLES = frozenset({User.Role.ADMIN, User.Role.GENERAL_MANAGER})
 
 #: Every role that may be assigned to an account in the consolidated system:
-#: the 11 approved staff roles + ADMIN (owner) + GUEST (customer).
+#: the 13 approved staff roles + ADMIN (owner) + GUEST (customer).
 ASSIGNABLE_ROLES = frozenset(set(DEPARTMENT_ROLES.values()) | GLOBAL_ROLES | {User.Role.GUEST})
 
 #: Sensitive maker-checker approvals that must never be handed out merely by
@@ -266,6 +272,11 @@ def _normalize_department_code(value: str) -> str:
         "INVENTORY_STORES": Workstation.Department.INVENTORY,
         # 11. Security
         "SECURITY": Workstation.Department.SECURITY,
+        # 12. Supervisor (departmental oversight only; never admin privileges)
+        "SUPERVISOR": Workstation.Department.SUPERVISOR,
+        "SUPERVISORS": Workstation.Department.SUPERVISOR,
+        # 13. Laundry
+        "LAUNDRY": Workstation.Department.LAUNDRY,
         # Non-departmental owner marker
         "ADMINISTRATOR": "",
         "HOTEL_OWNER_ADMINISTRATOR": "",
@@ -406,7 +417,7 @@ def assert_assignable_role(role: str) -> str:
 
 
 def department_role_choices():
-    """``[(role, label)]`` for staff-account forms: the 11 approved staff roles + ADMIN + GUEST."""
+    """``[(role, label)]`` for staff-account forms: the 13 approved staff roles + ADMIN + GUEST."""
     choices = []
     for department, role in DEPARTMENT_ROLES.items():
         label = dict(Workstation.Department.choices).get(department, department)

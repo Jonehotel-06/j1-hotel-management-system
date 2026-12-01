@@ -1,152 +1,86 @@
-# J-ONE HOTEL & LODGE
+# J-ONE Hotel Management System — scheduling, departments and alternative attendance
 
-Booking website, guest-facing Progressive Web App and staff management
-dashboard for J-ONE Hotel & Lodge.
+A patch for the existing J-ONE Hotel Management System. It is **not** a rebuild: 24 files, applied over your
+current project, with additive database migrations. Nothing in this folder overwrites your `.env`, your database or
+any unrelated module.
 
-- Hotel: **J-ONE HOTEL & LODGE**, Plot 566 Mgbowo Street, off Ezike Street
-- Phone: **+234 803 211 2874** · Email: **jonathanonu76@gmail.com**
-- Currency: **NGN** · Timezone: **Africa/Lagos**
+## What it adds
 
----
+### 1. Flexible shift patterns
+Work/rest cycles are now data, not code: 2-on/1-off, 3-on/1-off, 4-on/2-off, 5-on/2-off, 6-on/1-off, 7-on/2-off,
+or any custom `WORK/WORK/OFF/...` sequence. A pattern can belong to one department or to the whole hotel, and an
+individual staff member can be given their own cycle on the staff profile, which wins over the department default.
+Nothing forces every employee onto the same pattern.
 
-## What is in this repository
+### 2. Monthly scheduling
+A new **Monthly schedule** tab in Workforce: pick a month and department, create the schedule, generate it, review
+it on a month calendar, edit individual days, then publish.
 
-| Directory | What it is |
+- **Generate** — choose the cycle and shift type for the run (or keep each person's own), leave manual edits alone
+  unless you tick the box.
+- **Calendar** — every day shows who works, who is off, leave and public holidays; each day opens a panel to edit
+  one staff member's day. Manual edits are marked.
+- **Publish** — asks for confirmation first, then materialises planned shifts using the existing
+  `create_shift_assignment` command, so overlap prevention and approved-leave checks apply exactly as before.
+- **History** — every month is kept; earlier months are viewable without editing them.
+- **Export** — Excel (`?export=xlsx`) and CSV.
+
+### 3. Supervisor and Laundry departments
+Added alongside the existing 11 without renaming or deleting anything: staff form, filters, scheduling,
+attendance and reports all offer them. **A Supervisor is a department, not an administrator** — the capability
+matrix gives that role staff viewing, attendance management and leave requests, and nothing else. Only an
+administrator can grant more.
+
+### 4. Attendance that does not depend on the fingerprint reader
+
+| Method | Status |
 |---|---|
-| [`backend/`](backend/) | Django + Django REST Framework JSON API. Reservations, stays, folios/finance, POS, guest services, operations, inventory, workforce, payments, reporting, and verified portal access. |
-| [`frontend/`](frontend/) | Static HTML/CSS/vanilla-JS public site, staff dashboard, and verified-email guest portal. `build.py` handles release versioning and public chrome. |
-| [`docs/`](docs/) | [Setup](docs/SETUP.md), [Docker & container operations](docs/DOCKER.md), [usage](docs/USAGE.md) and [verification](docs/VERIFICATION.md) guides. |
-| [`docs/verification/`](docs/verification/) | Machine-readable evidence from the repair verification: browser accessibility scans, responsive measurements, the performance before/after pair, the backend query profile and the dependency scan. |
-| [`backend/docs/`](backend/docs/) | API reference, architecture notes, booking-flow spec and the OpenAPI 3 schema. |
+| **A — Facial verification** | **Not implemented and not claimed.** The repository has descriptor storage and a verification service but no camera-capture/liveness pipeline; shipping a fake check would be worse than none. The switch exists and defaults off. |
+| **B — Authenticated self attendance** | Implemented. Signed-in staff clock themselves in/out; identity comes from the session, the timestamp from the server, duplicates and invalid check-outs are refused, and the record is stamped `SELF`. |
+| **C — GPS / location evidence** | Implemented. Hotel coordinates and radius are configured by an administrator; the position, accuracy and in/out-of-radius result are stored with the event. Enforcement is a separate switch and off by default. |
+| **D — Manager / supervisor recording** | Implemented. Reason mandatory, recorder named, record flagged manual, idempotent, audited. |
+| **E — Administrator-approved corrections** | Implemented. Append-only correction records keep the original values, the corrected values, the reason, the account and the timestamp. |
 
-The API and static frontend deploy independently to any compatible application
-and static host, and communicate only over HTTPS/HTTP JSON. They remain one
-application boundary: public, management, and guest-portal interfaces all use
-the same authoritative Django API and database.
+Fingerprint attendance is **untouched** and keeps working through the existing reader agent and Reception
+Biometric Terminal.
 
-## How it fits together
+### 5. Attendance settings
+One administrator-only page for the method switches (fingerprint, face, self, GPS, manager recording), the grace
+period, and the hotel position/radius. Staff can read the settings but only an Administrator can change them.
 
-Django is used **strictly as a JSON API**. The frontend never touches Django
-templates, template context or the database; the backend never renders a page
-the guest sees (its only HTML is transactional email).
+### 6. Attendance dashboard
+Present / late / absent / off duty / on approved leave / missing check-out / present-without-a-shift, measured
+against the published schedule and the configured grace period. Off days and approved leave are never counted as
+absences. Filters: date or whole month, department, staff member, attendance status, verification method; with
+per-status counters and total hours worked.
 
-The service worker is deliberately conservative and **never caches any `/api/`
-response**. Availability, quotes, bookings, payments and authentication always
-go straight to the backend, which stays the single source of truth. Offer
-pricing in particular is always re-quoted server-side — the browser never
-computes a discount it then trusts.
+## What this patch deliberately does not do
 
-```
- Public browser          Staff browser          Verified guest browser
-        │                     │                         │
-        ▼                     ▼                         ▼
- frontend/          frontend/dashboard/         frontend/portal/
-        │                     │                         │
-        └─────────────────────┴──────► HTTPS JSON ◄─────┘
-                                           │
-                                  backend/ (Django REST API)
-                                           │
-                         ┌─────────────────┼─────────────────┐
-                         ▼                 ▼                 ▼
-                      MySQL            Paystack         Email provider
-                                  (SMTP or HTTPS API)
-```
+- Does not claim facial recognition works.
+- Does not change authentication, the Receptionist Desktop policy, or the fingerprint stack.
+- Does not remove or alter any existing endpoint, table or record.
+- Does not add external services, paid APIs or new dependencies.
 
-## Quick start
+## Apply it
 
-Full instructions — prerequisites, environment variables, seed data,
-deployment — are in **[docs/SETUP.md](docs/SETUP.md)**. The short version:
+See **`INSTALLATION.md`** — copy the files, run `python manage.py migrate`, restart, then configure
+**Attendance settings**. Nothing is shown to staff until you press **Publish** on a month.
 
-```bash
-# API  → http://127.0.0.1:8000
-cd backend
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env            # fill in the values you need
-python manage.py migrate
-python manage.py runserver
+## Documents in this folder
 
-# Site → http://127.0.0.1:5500
-cd frontend
-python dev_server.py
-```
+| File | Contents |
+|---|---|
+| `FILE_LIST.md` | Every new and modified file |
+| `MODIFIED_FILES.md` | Why each of the 13 modified files changed |
+| `INSTALLATION.md` | Apply, verify and rollback instructions |
+| `TEST_RESULTS.md` | Tests run and their results |
+| `API_REFERENCE.md` | Every endpoint added, with payloads |
+| `SECURITY_NOTES.md` | Permissions, biometrics, audit and data-protection notes |
+| `acceptance-checklist.md` | Each acceptance criterion → implementation → evidence |
 
-Development defaults are safe: SQLite, console email (nothing leaves the
-machine), Paystack test keys, no Redis required.
+## Honest limitations
 
-To run the full production-parity container stack locally instead (Gunicorn +
-MySQL 8.0 + Redis 7 + Celery worker + Celery beat):
-
-```bash
-cp .env.example .env
-docker compose up -d --build --wait
-docker compose exec api python manage.py migrate --noinput
-```
-
-Full container build, external MySQL, migration, media volume/Backblaze B2,
-backup/restore, and multi-provider deployment instructions are in
-**[docs/DOCKER.md](docs/DOCKER.md)**.
-
-## Day-to-day operation
-
-Taking bookings, handling payments and refunds, checking guests in (including
-late and missed first-night arrivals), operating stays/folios/POS/service queues,
-using inventory and workforce tools, and handling verified guest-portal access
-are covered in **[docs/USAGE.md](docs/USAGE.md)**.
-
-## Testing
-
-```bash
-cd backend  && python manage.py test        # Django test suite (930 tests)
-cd backend  && python manage.py check
-cd backend  && python manage.py makemigrations --check --dry-run
-cd frontend && python validate.py           # HTML + JS syntax across all pages
-cd frontend && node --test tests-js/        # frontend unit + contract + a11y guards
-```
-
-Dependencies are vulnerability-scanned before release — `pip-audit` must report
-**no known vulnerabilities** for both the environment and `requirements.txt`:
-
-```bash
-pip install pip-audit
-pip-audit                                  # installed environment (includes transitive deps)
-pip-audit -r backend/requirements.txt --no-deps
-```
-
-`requirements.txt` pins `djangorestframework>=3.17.2,<4.0` because 3.17.2 is the first
-release that fixes `CVE-2026-73228` and `CVE-2026-73229`; the previous `,<3.17` cap excluded
-every patched release.
-
-The frontend suite has three layers: behaviour/unit tests, contract tests that pin the
-endpoint map against the backend's routes (`tests-js/test-repair-contracts.js`), and
-static accessibility guards (`tests-js/test-accessibility-baseline.js`,
-`tests-js/test-ux-focus-regressions.js`). The accessibility guards encode the *source-level*
-cause of each Axe rule the audit reported, so they keep working on a machine with no
-browser; the browser-level check they mirror is described in
-[docs/VERIFICATION.md](docs/VERIFICATION.md).
-
-Two operational rules that the repair added and that should stay true:
-
-- **The endpoint map is the only place a `/api/` path may be written.** Everything else
-  resolves through `window.APP_CONFIG.API_ENDPOINTS`; a missing key is a configuration
-  error that must surface, never a silent fallback to a hard-coded route.
-- **A horizontally scrolling table must announce itself.** `.table-wrap` ships
-  `tabindex="0"`, `role="region"` and a name (statically, or via `JONE.dashboard`'s
-  `enhanceScrollRegions()`), and the CSS edge cue is only visible while there is content
-  left to scroll to.
-
-## Releasing the frontend
-
-`frontend/build.py` stamps the version into `version.json`, `js/version.js` and
-the service-worker cache name, then releases public/dashboard assets and stamps
-portal assets. Portal pages intentionally keep their memory-session bootstrap
-without reload-capable PWA/update scripts. Bump on every deploy, or returning
-visitors can keep an old cached shell:
-
-```bash
-cd frontend && python build.py --bump patch
-```
-
-## License
-
-Proprietary. All rights reserved by J-ONE Hotel & Lodge.
+- Facial verification is not available (see above).
+- PDF schedule export is not offered; Excel and CSV are.
+- Enabling self attendance lets an **already signed-in** staff member clock from their own device; it does not open
+  a new personal-device sign-in channel, because that would be an authentication change outside this patch's scope.
