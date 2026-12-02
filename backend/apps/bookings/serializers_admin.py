@@ -684,8 +684,11 @@ class BookingExtensionConfirmSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
     nightly_rate = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0, max_value=99_999_999, required=False)
     idempotency_key = serializers.CharField(required=False, allow_blank=True, default="", max_length=128)
+    cash_session_reference = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
 
     def validate(self, attrs):
+        if attrs.get("cash_session_reference") and attrs.get("provider") != "CASH":
+            raise serializers.ValidationError({"cash_session_reference": "A cash drawer is only valid for cash."})
         if not attrs.get("new_check_out") and not attrs.get("additional_nights"):
             raise serializers.ValidationError(
                 "Provide either new_check_out or additional_nights."

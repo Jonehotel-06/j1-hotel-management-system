@@ -602,6 +602,11 @@ PORTAL_INVITATION_RESEND_COOLDOWN_MINUTES = config("PORTAL_INVITATION_RESEND_COO
 # Facial verification for staff attendance. Enforcement is opt-in until the desk
 # capture UI is deployed; when a probe is sent it is always verified.
 STAFF_FACE_VERIFICATION_REQUIRED = config("STAFF_FACE_VERIFICATION_REQUIRED", default=False, cast=bool)
+# Enable only after staff enrollment, hardware and fallback have been tested.
+# The generic switch accepts an enabled face or fingerprint; the fingerprint-
+# specific switch is stricter and cannot be satisfied by a face probe.
+STAFF_BIOMETRIC_VERIFICATION_REQUIRED = config("STAFF_BIOMETRIC_VERIFICATION_REQUIRED", default=False, cast=bool)
+STAFF_FINGERPRINT_VERIFICATION_REQUIRED = config("STAFF_FINGERPRINT_VERIFICATION_REQUIRED", default=False, cast=bool)
 FACE_MATCH_MAX_DISTANCE = config("FACE_MATCH_MAX_DISTANCE", default=0.5, cast=float)
 FACE_TEMPLATE_RETENTION_DAYS = config("FACE_TEMPLATE_RETENTION_DAYS", default=365, cast=int)
 FACE_ATTEMPT_RETENTION_DAYS = config("FACE_ATTEMPT_RETENTION_DAYS", default=365, cast=int)

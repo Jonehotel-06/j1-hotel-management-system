@@ -156,6 +156,7 @@ class AdminRecordOfflinePaymentView(APIView):
             external_reference=data.get("external_reference", ""),
             cash_session_reference=data.get("cash_session_reference", ""),
             include_unbilled=data.get("include_unbilled", True),
+            stay_only=data.get("stay_only", False),
             idempotency_key=data.get("idempotency_key", ""),
         )
         # The payment modal must be able to refresh itself from THIS response

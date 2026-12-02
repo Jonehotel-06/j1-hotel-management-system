@@ -500,9 +500,18 @@
     if (cash) {
       var drawerEl = body.querySelector("#co-settle-drawer");
       var hintEl = body.querySelector("[data-desk-cash-hint]");
+      var methodSelect = body.querySelector("#co-settle-method");
+      var drawerSession = null;
+      function syncSettlementDrawer(){
+        if (!drawerEl) return;
+        var cashSelected = !methodSelect || methodSelect.value === "CASH";
+        drawerEl.value = cashSelected && drawerSession ? drawerSession.reference : "";
+        drawerEl.readOnly = !!(cashSelected && drawerSession);
+      }
+      if (methodSelect) methodSelect.addEventListener("change", syncSettlementDrawer);
       cash.refresh().then(function(session){
-        if (drawerEl && session && session.reference) drawerEl.value = session.reference;
-        if (drawerEl) drawerEl.readOnly = !!(session && session.reference);
+        drawerSession = session && session.reference ? session : null;
+        syncSettlementDrawer();
         if (hintEl) {
           hintEl.textContent = session && session.reference
             ? "Your open drawer \u00b7 " + session.reference + " (expected cash " + JONE.formatNaira(session.expected_cash || 0) + ")."

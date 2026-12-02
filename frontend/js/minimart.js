@@ -67,12 +67,12 @@
   function submitLabel(method) {
     const labels={CASH:'Confirm cash received & complete sale',CARD:'Confirm POS payment & complete sale',
                   BANK_TRANSFER:'Confirm transfer received & complete sale',PAYSTACK:'Verify Paystack payment & complete sale',
-                  ROOM_CHARGE:'Charge to guest room & complete sale'};
+                  ROOM_CHARGE:'Charge to guest room & record order'};
     return labels[method] || labels.CASH;
   }
   function sessionHint() {
     if(sessionState==='loading') return 'Checking your open cash session…';
-    if(!sessions.length) return 'You have no open cash session. Open a drawer on the POS page first — a cash sale must be recorded against your own drawer. Card, transfer and room charge do not need one.';
+    if(!sessions.length) return 'You have no open cash session. Open a drawer on the Check-out page first — a cash sale must be recorded against your own drawer. Card, transfer and room charge do not need one.';
     return 'Select your open cash session.';
   }
   function setQuantity(id,qty) {
@@ -114,7 +114,7 @@
     box.hidden=false;
     box.textContent = chosen
       ? 'Your open cash session is '+chosen.reference+(chosen.location?' ('+chosen.location+')':'')+'. This sale will be recorded against it.'
-      : (sessions.length?sessionHint():'No open cash session was found for your account, so a cash sale cannot be completed. Open a drawer on the POS page, or take payment by card, transfer or room charge.');
+      : (sessions.length?sessionHint():'No open cash session was found for your account, so a cash sale cannot be completed. Open a drawer on the Check-out page, or take payment by card, transfer or room charge.');
   }
   async function refresh() {
     if (busy) return;
@@ -236,7 +236,7 @@
     try {
       const data=S.unwrap(await API.get(path+'sales/?'+params)), summary=data.summary;
       $('[data-mart-summary]').textContent=summary.transactions+' transactions · '+summary.items_sold+' items · '+money(summary.total_sales)+' total sales. Best selling: '+(summary.best_selling.map(p=>p.name+' ('+p.quantity+')').join(', ') || 'None')+'. Low stock: '+(summary.low_stock.map(p=>p.name).join(', ') || 'None');
-      box.innerHTML=data.results.length?data.results.map(s=>'<details><summary><strong>'+esc(s.reference)+'</strong> · '+esc(JONE.formatDateTime(s.created_at))+' · '+esc(s.guest_name)+' · '+money(s.total)+' · '+esc(s.payment_status)+'</summary><p>'+esc(s.customer_type)+' · Room '+esc(s.room_number || '—')+' · '+esc(s.booking_reference || 'No booking')+' · '+esc(s.payment_method)+' · Staff: '+esc(s.staff_name)+'</p>'+s.lines.map(l=>'<p>'+esc(l.name)+' × '+l.quantity+' @ '+money(l.price)+' = '+money(l.total)+'</p>').join('')+'</details>').join(''):'<p class="text-muted">No Mini Mart sales match these filters.</p>';
+      box.innerHTML=data.results.length?data.results.map(s=>'<details><summary><strong>'+esc(s.reference)+'</strong> · '+esc(JONE.formatDateTime(s.created_at))+' · '+esc(s.guest_name)+' · '+money(s.total)+' · '+esc(s.payment_status)+'</summary><p>'+esc(s.customer_type)+' · Room '+esc(s.room_number || '—')+' · '+esc(s.booking_reference || 'No booking')+' · '+esc(s.payment_method)+' · Staff: '+esc(s.staff_name)+'</p>'+s.lines.map(l=>'<p>'+esc(l.name)+' × '+l.quantity+' @ '+money(l.price)+' = '+money(l.total)+'</p>').join('')+(s.payment_method==='ROOM_CHARGE' && s.booking_reference ? '<p class="caption">Charged to the guest folio. Folio payments are not attributed to individual Mini Mart orders; check the current bill before collecting. Record cash and transfer separately.</p><a class="btn btn-sm btn-outline" href="check-out.html?ref='+encodeURIComponent(s.booking_reference)+'">View guest folio / record payment</a>' : '')+'</details>').join(''):'<p class="text-muted">No Mini Mart sales match these filters.</p>';
       $('[data-mart-page]').textContent='Page '+page+' · '+data.count+' sales';$('[data-mart-prev]').disabled=page<=1;$('[data-mart-next]').disabled=!data.has_next;
     } catch(err) {box.innerHTML=S.error(err);}
   }

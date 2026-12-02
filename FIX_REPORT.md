@@ -2,6 +2,50 @@
 
 Source: public GitHub `Jonehotel-06/j1-hotel-management-system`, commit `e33983261a17e36cd9338a996527b5a0845faa22`. No ZIP was provided for comparison. Work was performed in a separate clone; the remote repository and hotel data were not modified. This package contains changed/new source files only. **Do not treat this as production-verified:** the full backend suite, real browser/camera testing, and production-database concurrency testing remain outstanding.
 
+## Workforce facial or fingerprint attendance — partial, not production-ready
+
+- The existing Workforce page already provides camera-based face enrolment/approval and attendance actions, while the registered Reception biometric workstation handles fingerprint attendance. Added a face option for starting a break and fixed the self-clock decision: when the generic biometric requirement is enabled and face is enabled, a valid face probe is no longer discarded in favour of the fingerprint gate. A fingerprint-only deployment setting still requires fingerprint. Both settings are now read from environment; both default to false to avoid locking out unenrolled staff on upgrade. Face must also be enabled by an administrator in Workforce attendance settings.
+- Tests: 59 targeted Django face, biometric-choice and workstation-policy tests passed on SQLite. Selected Workforce/reader/face JS tests: 36 passed and 1 failed; the same test failure name is in the clean baseline log (staff-role assignment assertion). Django check, migration drift and diff checks passed. No real reader or real-face/camera end-to-end test was done.
+- **Not complete or safe to enable as a sole security control:** the current face service explicitly does descriptor matching with no liveness claim and accepts a client-provided descriptor; a replay/presentation attack is not excluded. Existing fingerprint and manual/code/manager paths and every attendance entry point have not been verified against the requested universal mandatory face-or-fingerprint policy. Mandatory policy is NOT switched on by default. Enrolment, device readiness, alternative access for staff who cannot use biometrics, retention/privacy/legal review and fallback procedures are required before any rollout. Do not assume this protects attendance against spoofing or that it enforces the user's policy everywhere.
+
+## Full-suite retry and unresolved room-type transfer
+
+- A further full Django test run was started against the current workspace, but did not finish during this session and was stopped. It printed failure and error markers, including email configuration errors; without the final summary the exact failures, totals and baseline comparison are unknown. Log: `/home/user/jone_complete_suite.log` in the workspace. This is not a passing result.
+- The requested cross-room-type change remains blocked: room assignment, nightly revenue, extension pricing and guest-credit accounting cannot be made consistent merely by changing the booking total. No cross-type implementation or tests have been completed. The restriction is still active; the prior package must not be treated as complete.
+
+## Extension cash drawer update
+
+- The shared Extend Stay modal now refreshes the cashier's own open drawer before submitting a positive cash payment; zero-payment and non-cash extensions do not require a drawer. The extension endpoint accepts the drawer reference, includes it in its retry signature, and the extension transaction records a stay-only cash collection and drawer movement atomically. The server rejects a wrong or closed drawer and requires a retry key when a drawer is provided. Existing clients that omit the reference retain the historical path, so cash from those clients is still not automatically linked to a drawer. A retry is keyed to the same submitted details; after an ambiguous response staff must verify the extension/payment before changing details or taking cash again.
+- Django extension and booking cash tests: **26 passed** on SQLite, including wrong/closed drawer rollback and one movement on replay. Extension UI tests: **21 passed**, including jsdom tests with a mock API and no-drawer rejection; no real browser-to-backend test was performed. Django configuration/migration checks, syntax and diff checks passed. Production-database locking remains unverified.
+- **Cross-type room transfers and pricing remain unimplemented.** This package is not a completed solution and is not production verified.
+
+## Mini Mart reception handover and pay-later update
+
+- Existing Mini Mart supports reception-created, inventory-backed sales and in-house room charges. Its receptionist history was restricted to the creator, preventing handover across shifts. Authorized receptionists and management can now view the shared Mini Mart history, including creator, customer and items. Other departments are not granted this access; the existing seller capability/role checks remain.
+- The room-charge option is now labelled pay later / split payment. It posts the item to the in-house guest's folio, reduces stock once, and records no payment at that point. History links the booking to the existing Check-out folio payment workflow. Cash and transfer can be entered as separate partial payments; the drawer is credited only for the cash part. A method-switch bug that left the cash reference in the transfer field was fixed.
+- Folio settlement is for the **whole guest bill**, not specifically allocated to an individual Mini Mart sale. History therefore does not claim an individual sale is paid or display a per-sale remaining amount. The guest must have an in-house stay and an open folio; separate deferred walk-in orders and settling pre-existing direct POS partial sales from this Mini Mart screen are not provided. This is not a single atomic split-tender payment: record each received method separately and verify each response before proceeding.
+- Backend tests of cross-shift handover, cash/transfer folio payment, exact retry, stock once and drawer movement plus existing Mini Mart, booking cash and checkout tests: **60 passed, 2 skipped** (62 run) on SQLite. Mini Mart/checkout JavaScript tests: **32 passed**, including jsdom UI checks and two static contract checks. Django check, migration drift, JavaScript/Python syntax and git diff checks passed. An initial test exposed that the general payments endpoint blocks fully-paid room status; the documented flow correctly uses the existing dedicated folio-settlement endpoint instead and retains that endpoint's original guard. No real browser-to-backend, real-world payment, or production-database concurrency test was performed for this update.
+
+## Further work: mixed-type extension conflict checking (incomplete)
+
+- Extension conflict detection now looks up overlapping reservations against the types of the actual assigned rooms, rather than assuming all rooms match the booking's original type. This protects mixed-type assignments already in imported or corrected data from one missed-conflict scenario. It does not enable cross-type moves and does not establish mixed-type locking or pricing safety.
+- Targeted room-change and stay-extension tests: **30 passed** on SQLite, including a new mixed-type conflict test. The first attempt referred to a nonexistent test module and produced an import error; the corrected run passed. JavaScript syntax, Python compilation and `git diff --check` passed.
+- A fresh full Django suite was started but did not finish during this work; failure markers appeared before it was stopped. No final count, failure diagnosis or clean baseline comparison is available. It was started before the final extension change. The full suite remains a release blocker.
+- Legacy extension clients that do not provide a drawer still take unkeyed cash payments without automatically attaching the cashier's drawer. Cross-type move pricing, snapshots, guest-credit handling and concurrent mixed-type inventory locking remain unimplemented; this package does not complete the requested work.
+
+## Continued investigation: room-history accounting (cross-type still incomplete)
+
+- The hotel chose to recalculate discounts using offers and eligibility current at the move, and to reprice only the moved room in multi-room bookings. These decisions have not yet been implemented.
+- Fixed a related nightly-accounting defect: multiple historical StayRoom rows for one assignment were previously collapsed to one arbitrary row. Nightly recognition now selects the history active on the service date, so a same-type move does not relabel earlier nights with the new room or omit them because a later history record was released. Existing legacy assignments without history retain their prior fallback. The new test checks room history across a move; targeted room and reconciliation tests passed 19/19 on SQLite. Django check, migration drift check, Python compilation and git diff check passed.
+- **Cross-type moves remain blocked and unimplemented.** The required pricing snapshots, multi-room pricing, existing-extension interaction, current discount calculation, credit presentation and concurrency handling must be completed and tested before enabling them. Do not interpret the room-history change as the requested repricing feature.
+
+## Update: booking cash and cross-type moves (incomplete)
+
+- The shared booking payment modal now checks the current cashier's open drawer, includes its reference, and submits a stay-only payment with a retry key. The backend validates the mode, retains the accommodation-only cap/allocation, and records a cash collection movement in the drawer transactionally. An exact retry with the same key is handled before the fully-paid guard. Existing non-cash and historical unkeyed callers retain their previous paths.
+- Cashier must open their own drawer first (the existing Payments screen has a drawer panel). This change covers the shared booking payment modal, not every cash entry point: extension payments through legacy clients and other unkeyed cash flows may still not link to a session. A retry key is retained within the same modal instance, not across a close/reload; verify records before retrying after a lost response in those cases. No browser end-to-end test of this new cash flow has been performed.
+- **Cross-room-type transfers and repricing are NOT implemented.** The existing same-type restriction remains in both the candidate list and mutation. This is deliberate rather than changing booking totals unsafely: nightly revenue recognition currently divides the booking's current total, tax and fees across the whole stay, so changing totals would rewrite the apparent value of elapsed nights, including unposted nights. Implementing this safely requires durable per-night/per-room pricing history, accounting and guest-credit handling, and regression/concurrency testing. The requested rule is: reprice from the current hotel business date to checkout, retain existing payments, and keep downgrade overpayment as guest credit without an automatic refund. Do not deploy this package expecting that feature.
+- After the cash changes, Django targeted tests covering cash collection, checkout, room changes and scheduling: **42 passed** on SQLite; selected payment/checkout/operations JavaScript tests: **37 passed**. Django check and migration drift check passed. These do not verify production database locking or live browser cash collection.
+
 ## Findings and changes
 
 ### Room changing
@@ -19,13 +63,20 @@ Source: public GitHub `Jonehotel-06/j1-hotel-management-system`, commit `e339832
 
 ## Files
 
-- `backend/apps/bookings/services/booking_service.py`, `urls_admin.py`, `views_admin.py`
+- `backend/apps/bookings/services/booking_service.py`, `services/extension_service.py`, `urls_admin.py`, `views_admin.py`
 - `backend/apps/staff_operations/models.py`, `scheduling_models.py`, `serializers.py`, `services/monthly_schedule_service.py`, `urls.py`, `views_scheduling.py`
 - `backend/apps/staff_operations/migrations/0023_monthlyschedule_explicit_staff_monthlyschedulestaff.py` (new)
 - `backend/tests/test_urgent_room_change.py`, `test_urgent_monthly_roster.py` (new)
 - `frontend/dashboard/booking-details.html`, `workforce.html`
-- `frontend/js/api.js`, `face-verification.js`
+- `frontend/js/api.js`, `face-verification.js`, `dashboard.js`
+- `backend/apps/finance/services/payment_collection_service.py`, `accommodation_service.py`
+- `backend/apps/guest_services/reception_views.py`, `backend/tests/test_reception_minimart_repair.py`, `backend/tests/test_urgent_minimart_handover.py`
+- `frontend/dashboard/check-out.html`, `minimart.html`, `frontend/js/minimart.js`, `frontend/tests-js/test-urgent-minimart-handover.js`
+- `backend/apps/payments/serializers.py`, `views_admin.py`, `services/payment_service.py`
+- `backend/tests/test_urgent_booking_cash_session.py`, `test_urgent_extension_cash.py` (new)
+- `backend/apps/bookings/serializers_admin.py`, `frontend/tests-js/test-extend-stay-modal-e2e.js`
 - `frontend/tests-js/test-urgent-face-init.js`, `frontend/tests-browser/test_urgent_face_models.py` (new)
+- `backend/apps/staff_operations/views.py`, `backend/config/settings/base.py`, `backend/.env.example`, `backend/tests/test_urgent_attendance_biometrics.py`
 
 ## Tests and checks actually run
 

@@ -1262,6 +1262,7 @@ def record_offline_payment(
     cash_session_reference="",
     include_unbilled=True,
     idempotency_key="",
+    stay_only=False,
 ):
     """Record money taken at the desk.
 
@@ -1279,6 +1280,21 @@ def record_offline_payment(
       money charged to their folio was previously refused outright.
     """
     booking = Booking.objects.select_for_update().get(pk=booking.pk)
+    if stay_only and (str(provider or "").upper() != "CASH" or not cash_session_reference or not idempotency_key or include_unbilled):
+        raise PaymentError("Stay-only cash collection requires an open drawer, an idempotency key and no unbilled charges.")
+    # A retry after the first request paid the balance must reach the
+    # collection service's idempotency check before the PAID status guard.
+    if idempotency_key:
+        from apps.finance.models import GuestCollectionKey
+        key = f"guest-collection:{staff_user.pk}:{str(idempotency_key).strip()}"
+        if GuestCollectionKey.objects.filter(key=key).exists():
+            from apps.finance.services.payment_collection_service import settle_outstanding_balance
+            payment, _ = settle_outstanding_balance(
+                booking=booking, actor=staff_user, amount=amount, provider=provider, notes=notes,
+                request=request, include_unbilled=include_unbilled, cash_session_reference=cash_session_reference,
+                idempotency_key=idempotency_key, external_reference=external_reference, stay_only=stay_only,
+            )
+            return payment
     booking_service.refresh_expired_pending(booking)
     if booking.status not in (Booking.Status.PENDING, Booking.Status.CONFIRMED, Booking.Status.CHECKED_IN):
         raise BookingStateError(
@@ -1348,6 +1364,7 @@ def record_offline_payment(
             cash_session_reference=cash_session_reference,
             idempotency_key=idempotency_key,
             external_reference=external_reference,
+            stay_only=stay_only,
         )
         logger.info(
             "Offline payment recorded (whole bill): %s booking=%s amount=%s by=%s",

@@ -76,7 +76,12 @@ def occupied_night_components(stay, service_date: date):
         return components, []
     if len(assignments) > room_count:
         raise ValidationError("Room assignment count exceeds the booking quantity; review before recognition.")
-    occupancy = {row.booking_room_id: row for row in stay.stay_rooms.filter(booking_room__isnull=False)}
+    # Keep all room-history rows: a room move creates a second row for the
+    # same assignment. Collapsing them to one arbitrarily mislabels past
+    # nights and may drop them if the last-selected row was later released.
+    occupancy = {}
+    for row in stay.stay_rooms.filter(booking_room__isnull=False).select_related("room").order_by("pk"):
+        occupancy.setdefault(row.booking_room_id, []).append(row)
     room_details = []
     totals = [Decimal("0.00"), Decimal("0.00"), Decimal("0.00")]
     for index, assignment in enumerate(assignments):
@@ -85,12 +90,23 @@ def occupied_night_components(stay, service_date: date):
         arrival = timezone.localtime(assignment.checked_in_at).date()
         if arrival > service_date or not assignment.check_in <= service_date < assignment.check_out:
             continue
-        stay_room = occupancy.get(assignment.pk)
-        if stay_room and stay_room.released_at and timezone.localtime(stay_room.released_at).date() <= service_date:
+        history = occupancy.get(assignment.pk, [])
+        active = []
+        for row in history:
+            started = row.actual_check_in_at or row.assigned_at
+            if started and timezone.localtime(started).date() > service_date:
+                continue
+            if row.released_at and timezone.localtime(row.released_at).date() <= service_date:
+                continue
+            active.append(row)
+        # Legacy assignments can lack history entirely. When history exists,
+        # however, it is authoritative for the physical room on that night.
+        if history and not active:
             continue
+        stay_room = active[-1] if active else None
         shares = [_component_for_night(value, nights=room_count, night_index=index) for value in components]
         totals = [left + right for left, right in zip(totals, shares)]
-        room_details.append({"booking_room_id": assignment.pk, "room_number": assignment.room.room_number,
+        room_details.append({"booking_room_id": assignment.pk, "room_number": (stay_room.room.room_number if stay_room else assignment.room.room_number),
                              "net": str(shares[0]), "tax": str(shares[1]), "service_fee": str(shares[2])})
     return tuple(totals), room_details
 

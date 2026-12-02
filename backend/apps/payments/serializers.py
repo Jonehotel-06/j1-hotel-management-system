@@ -104,6 +104,7 @@ class RecordOfflinePaymentSerializer(serializers.Serializer):
         help_text="The acting cashier's own open drawer. Required for cash.",
     )
     include_unbilled = serializers.BooleanField(required=False, default=True)
+    stay_only = serializers.BooleanField(required=False, default=False)
     idempotency_key = serializers.CharField(
         required=False, allow_blank=True, default="", max_length=128,
         help_text="One key per payment attempt; a retry with the same key returns the original payment.",
@@ -121,6 +122,11 @@ class RecordOfflinePaymentSerializer(serializers.Serializer):
         provider = str(attrs.get("provider") or "").upper()
         external = str(attrs.get("external_reference") or "").strip()
         drawer = str(attrs.get("cash_session_reference") or "").strip()
+        if attrs.get("stay_only"):
+            if provider != Payment.Provider.CASH or not drawer or not attrs.get("idempotency_key"):
+                raise serializers.ValidationError({"stay_only": "A stay-only cash payment requires your open drawer and an idempotency key."})
+            if attrs.get("include_unbilled"):
+                raise serializers.ValidationError({"include_unbilled": "Stay-only payments cannot bill guest requests."})
         if provider == Payment.Provider.CASH and external:
             raise serializers.ValidationError(
                 {"external_reference": "Cash does not carry a terminal or bank reference."}

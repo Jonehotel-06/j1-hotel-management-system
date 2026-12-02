@@ -562,6 +562,7 @@ def settle_outstanding_balance(
     cash_session_reference="",
     idempotency_key="",
     external_reference="",
+    stay_only=False,
 ):
     """Collect money at the desk for the guest's FULL bill and show it on the folio.
 
@@ -632,6 +633,10 @@ def settle_outstanding_balance(
     fingerprint = {"amount": str(received), "provider": provider, "notes": str(notes or ""),
                    "include_unbilled": bool(include_unbilled), "cash_session_reference": str(cash_session_reference or ""),
                    "external_reference": external_reference}
+    if stay_only:
+        fingerprint["stay_only"] = True
+        if include_unbilled:
+            raise ValidationError({"include_unbilled": "Stay-only payments cannot bill guest requests."})
     if key:
         prior = GuestCollectionKey.objects.select_for_update().select_related("payment").filter(key=key).first()
         if prior:
@@ -768,7 +773,9 @@ def settle_outstanding_balance(
 
     stay_due = max(Decimal(booking.amount_due or Decimal("0.00")), Decimal("0.00"))
     folio_due = max(Decimal(booking_folio_charge_balance(booking=booking)), Decimal("0.00"))
-    bill_total = (stay_due + folio_due).quantize(Decimal("0.01"))
+    bill_total = (stay_due if stay_only else stay_due + folio_due).quantize(Decimal("0.01"))
+    if stay_only and received > stay_due:
+        raise ValidationError({"amount": f"Amount exceeds the stay balance of {booking.currency} {stay_due:.2f}."})
     # Preserve the old unkeyed contract; overpayments and new advances require
     # an explicit stable idempotency key and real external reference/session.
     if bill_total <= Decimal("0.00") and not key:
@@ -821,7 +828,7 @@ def settle_outstanding_balance(
     # The folio part lands on the folio immediately — this is the money the
     # guest disputed at the gate, so it must stop being "outstanding" the second
     # the staff member records it.
-    folio_part = min(received, folio_due).quantize(Decimal("0.01"))
+    folio_part = (Decimal("0.00") if stay_only else min(received, folio_due)).quantize(Decimal("0.01"))
     if folio_part > Decimal("0.00"):
         if folio is None:
             raise ValidationError("This guest has no folio to apply the payment to.")

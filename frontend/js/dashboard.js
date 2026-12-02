@@ -2110,6 +2110,7 @@
       : (b.room_type_name || "—");
 
     let latest = b;   // refreshed from every successful response
+    let cashFingerprint = "", cashAttemptKey = "";
 
     return formModal({
       title: "Record payment",
@@ -2154,7 +2155,17 @@
             fact("Total", money(total, currency) || "—") +
             fact("Paid to date", money(paid, currency) || "₦0.00") +
           "</dl>";
+        const drawerInfo = document.createElement("p");
+        drawerInfo.className = "caption";
+        drawerInfo.setAttribute("role", "status");
+        drawerInfo.textContent = "Checking your open cash drawer…";
+        summary.appendChild(drawerInfo);
         panel.insertBefore(summary, panel.querySelector("form"));
+        deskCash.refresh().then((drawer) => {
+          drawerInfo.textContent = drawer && drawer.reference
+            ? "Cash will be recorded in your open drawer " + drawer.reference + "."
+            : (deskCash.hasLoaded() ? "Open your own cash drawer before recording a cash payment." : "Could not check your cash drawer; retry before taking cash.");
+        });
       },
       onSubmit: async (values) => {
         const payload = {
@@ -2164,6 +2175,21 @@
           notes: values.notes || "",
         };
         if (!payload.booking_reference) throw new Error("This booking has no reference yet.");
+        if (payload.provider === "CASH") {
+          const drawer = await deskCash.refresh();
+          if (!drawer || !drawer.reference) {
+            throw new Error(deskCash.hasLoaded() ? "Open your own cash drawer before recording a cash payment." : "Could not check your cash drawer. Retry before taking cash.");
+          }
+          payload.cash_session_reference = drawer.reference;
+          payload.include_unbilled = false;
+          payload.stay_only = true;
+          const fingerprint = JSON.stringify([payload.booking_reference, payload.amount, payload.provider, payload.notes, drawer.reference]);
+          if (fingerprint !== cashFingerprint) {
+            cashFingerprint = fingerprint;
+            cashAttemptKey = (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : (Date.now().toString(36) + "-" + Math.random().toString(36).slice(2));
+          }
+          payload.idempotency_key = cashAttemptKey;
+        }
         const res = await window.API.recordPayment(payload);
         const data = (res && res.data) || {};
         // The backend snapshot is authoritative — never trust client arithmetic.
@@ -2173,9 +2199,9 @@
           try { opts.onRecorded(latest, data); } catch (_) {}
         }
         return {
-          message: data.booking && Number(data.booking.amount_due) > 0
+          message: data.replayed ? "This payment was already recorded; nothing was added twice." : (data.booking && Number(data.booking.amount_due) > 0
             ? "Payment recorded. Balance remaining: " + money(data.booking.amount_due, currency) + "."
-            : "Payment recorded — this booking is now fully paid.",
+            : "Payment recorded — this booking is now fully paid."),
         };
       },
     });
@@ -2880,6 +2906,16 @@
 
         submit.disabled = true;
         try {
+          const received = paidRaw === "" ? Number(quote.extension_amount) : Number(paidRaw);
+          if (payload.provider === "CASH" && received > 0) {
+            const drawer = await deskCash.refresh();
+            if (!drawer || !drawer.reference) {
+              const drawerError = new Error(deskCash.hasLoaded() ? "Open your own cash drawer before recording cash for this extension." : "Could not check your cash drawer. Retry before taking cash.");
+              drawerError.status = 400; // locally rejected before submitting anything
+              throw drawerError;
+            }
+            payload.cash_session_reference = drawer.reference;
+          }
           const res = await window.API.extendStay(lookup, payload, {
             headers: { "Idempotency-Key": ensureRetryKey(activeSignature) }
           });
@@ -2895,11 +2931,12 @@
              instead of having to undo a half-recorded extension. */
           if (err && err.status === 403) {
             showError("You do not have permission to extend a stay and take payment for it. Ask a manager or administrator.");
+          } else if (!err || !err.status || err.status >= 500 || err.status === 408 || err.status === 429) {
+            showError("The extension outcome is unknown. Check the booking and payment records before retrying with the same details; do not take cash again.");
           } else {
-            showError((err && err.message) || "The extension could not be recorded. Nothing has been changed.");
+            showError(err.message || "The extension was rejected. Check its details before retrying.");
           }
           submit.disabled = false;
-          refreshQuote();
         } finally {
           JONE.releaseGuard(submit);
         }

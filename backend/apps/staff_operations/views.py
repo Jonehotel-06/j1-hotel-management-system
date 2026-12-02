@@ -1,4 +1,5 @@
 """Capability-scoped workforce operations API."""
+from django.conf import settings
 from django.db.models import Prefetch, Q
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -661,11 +662,13 @@ class AttendanceClockView(APIView):
 
         _settings = AttendanceSettings.get_settings()
         probe = request.data.get("face_probe")
-        _self_allowed = bool(_settings.enable_self_attendance or (_settings.enable_face and probe is not None))
+        fingerprint_probe = request.data.get("fingerprint_probe")
+        fingerprint_only = bool(getattr(settings, "STAFF_FINGERPRINT_VERIFICATION_REQUIRED", False))
+        use_face = probe is not None and _settings.enable_face and not fingerprint_only and fingerprint_probe is None
+        _self_allowed = bool(_settings.enable_self_attendance or use_face)
         if not _self_allowed:
             _assert_reception_workstation(request)
         serializer = AttendanceClockSerializer(data=request.data); serializer.is_valid(raise_exception=True); data = serializer.validated_data
-        fingerprint_probe = request.data.get("fingerprint_probe")
         manual_reason = str(request.data.get("manual_override_reason") or "")
         # GPS evidence (optional; enforced only when the admin turns on
         # enforce_gps_radius). The position is recorded, never treated as
@@ -680,8 +683,12 @@ class AttendanceClockView(APIView):
             if _settings.enforce_gps_radius and _gps_result.get("within_radius") is False:
                 raise ValidationError({"latitude": "You are outside the approved hotel attendance area, so attendance was not recorded."})
         
+        # An explicit fingerprint-only deployment remains a hard restriction.
+        # The generic biometric requirement accepts the enabled face route OR
+        # fingerprint, rather than letting the generic fingerprint gate swallow
+        # a supplied face probe before it can be checked.
         # 1. Fingerprint verification check
-        if fingerprint_service.fingerprint_verification_required() or fingerprint_probe is not None:
+        if (fingerprint_service.fingerprint_verification_required() and not use_face) or fingerprint_probe is not None:
             fp_key = fingerprint_service.biometric_clock_source_key(staff=request.user, action=data["action"], raw_key=data["idempotency_key"])
             fp_outcome, fp_passed = fingerprint_service.verify_fingerprint_for_clock(
                 staff=request.user, actor=request.user, action=data["action"],

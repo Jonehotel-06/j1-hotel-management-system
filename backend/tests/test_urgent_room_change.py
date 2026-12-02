@@ -111,3 +111,44 @@ class UrgentRoomChangeTests(BaseAPITestCase):
         self.assertEqual(response.status_code,200,response.content)
         self.old.refresh_from_db();self.assertEqual(self.old.status,Room.Status.OCCUPIED)
         self.assertEqual(self.old.housekeeping_status,Room.HousekeepingStatus.CLEAN)
+
+    def test_room_history_for_elapsed_nights_survives_a_move(self):
+        from apps.finance.services.accommodation_service import occupied_night_components
+        today = hotel_today()
+        self.booking.check_in = today - timedelta(days=1)
+        self.booking.check_out = today + timedelta(days=1)
+        self.booking.status = Booking.Status.CHECKED_IN
+        self.booking.save(update_fields=['check_in', 'check_out', 'status'])
+        arrived = timezone.now() - timedelta(days=1)
+        self.assignment.check_in = self.booking.check_in
+        self.assignment.check_out = self.booking.check_out
+        self.assignment.checked_in_at = arrived
+        self.assignment.save(update_fields=['check_in', 'check_out', 'checked_in_at'])
+        self.old.status = Room.Status.OCCUPIED
+        self.old.save(update_fields=['status'])
+        stay = Stay.objects.create(reference='STY-HISTORY', booking=self.booking, guest=self.booking.guest,
+                                   status=Stay.Status.IN_HOUSE, expected_arrival=self.booking.check_in,
+                                   expected_departure=self.booking.check_out)
+        StayRoom.objects.create(stay=stay, room=self.old, booking_room=self.assignment, actual_check_in_at=arrived)
+        response = self.client.post(self.url, {'assignment_id': self.assignment.pk, 'room_id': self.new.pk}, format='json')
+        self.assertEqual(response.status_code, 200, response.content)
+        old_amount, old_rooms = occupied_night_components(stay, today - timedelta(days=1))
+        new_amount, new_rooms = occupied_night_components(stay, today)
+        self.assertEqual(old_amount, new_amount)
+        self.assertEqual(old_rooms[0]['room_number'], self.old.room_number)
+        self.assertEqual(new_rooms[0]['room_number'], self.new.room_number)
+
+    def test_extension_conflicts_use_actual_assignment_room_type(self):
+        from apps.bookings.models import BookingRoom
+        from apps.bookings.services.extension_service import _blocked_rooms_for_extension
+        other_type = make_room_type(name='Mixed inventory', slug='mixed-inventory')
+        mixed_room = make_room(other_type, 'UMIX')
+        BookingRoom.objects.create(booking=self.booking, room=mixed_room,
+                                   check_in=self.booking.check_in, check_out=self.booking.check_out)
+        make_booking(make_guest('mixed-conflict@example.test'), other_type, rooms=[mixed_room],
+                     check_in=self.booking.check_out, check_out=self.booking.check_out + timedelta(days=2))
+        blocked, unavailable = _blocked_rooms_for_extension(
+            booking=self.booking, previous_check_out=self.booking.check_out,
+            new_check_out=self.booking.check_out + timedelta(days=1))
+        self.assertEqual([room.pk for room in blocked], [mixed_room.pk])
+        self.assertEqual(unavailable, [])

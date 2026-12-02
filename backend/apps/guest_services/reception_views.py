@@ -333,8 +333,9 @@ class MiniMartHistoryView(APIView):
         params.is_valid(raise_exception=True)
         data = params.validated_data
         qs = MiniMartSale.objects.select_related("order__created_by", "booking").all()
-        if request.user.role == "RECEPTIONIST":
-            qs = qs.filter(order__created_by=request.user)
+        # A reception shift must be able to find sales made by the preceding
+        # shift. assert_seller above still restricts this to the front desk and
+        # authorized management; the creator remains visible in the payload.
         if data.get("start"):
             qs = qs.filter(created_at__gte=timezone.make_aware(datetime.combine(data["start"], time.min)))
         if data.get("end"):

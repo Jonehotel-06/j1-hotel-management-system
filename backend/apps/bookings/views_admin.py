@@ -1177,6 +1177,7 @@ def _extension_source_key(request, booking, data):
         "amount_paid": str(data.get("amount_paid") or ""),
         "provider": str(data.get("provider") or ""),
         "notes": str(data.get("notes") or ""),
+        **({"cash_session_reference": data["cash_session_reference"]} if data.get("cash_session_reference") else {}),
     }, sort_keys=True, default=str)
     digest = hashlib.sha256(
         f"{booking.pk}:{request.user.pk}:{raw_key}:{signature}".encode("utf-8")
@@ -1248,6 +1249,7 @@ class AdminBookingExtensionConfirmView(APIView):
             request=request,
             nightly_rate=data.get("nightly_rate"),
             source_key=_extension_source_key(request, booking, data),
+            cash_session_reference=data.get("cash_session_reference", ""),
         )
         extension = result["extension"] if isinstance(result, dict) else result
         booking = _get_admin_booking(booking.booking_reference)

@@ -116,14 +116,17 @@ def _blocked_rooms_for_extension(*, booking, previous_check_out, new_check_out):
     assignments = list(booking.room_assignments.select_related("room"))
     if not assignments:
         return [], []
-    conflicts = set(
-        availability.blocked_room_ids(
-            room_type_id=booking.room_type_id,
+    # Imported/corrected data can already contain assignments of different
+    # types. Check the actual assigned room types, not the booking's single
+    # original type, or a conflicting extension could be missed.
+    conflicts = set()
+    for room_type_id in {assignment.room.room_type_id for assignment in assignments}:
+        conflicts.update(availability.blocked_room_ids(
+            room_type_id=room_type_id,
             check_in=previous_check_out,
             check_out=new_check_out,
             exclude_booking_id=booking.pk,
-        )
-    )
+        ))
     blocked = []
     out_of_service = []
     for assignment in assignments:
@@ -259,7 +262,7 @@ def quote_extension(*, booking, new_check_out=None, additional_nights=None, nigh
 
 def extend_booking(*, booking, staff_user, new_check_out=None, additional_nights=None,
                    amount_paid=None, provider="", notes="", request=None,
-                   nightly_rate=None, source_key=None):
+                   nightly_rate=None, source_key=None, cash_session_reference=""):
     """Idempotency envelope around the all-or-nothing extension transaction."""
     if source_key:
         existing = BookingExtension.objects.select_related("booking").filter(source_key=source_key).first()
@@ -271,7 +274,7 @@ def extend_booking(*, booking, staff_user, new_check_out=None, additional_nights
         booking=booking, staff_user=staff_user,
         new_check_out=new_check_out, additional_nights=additional_nights,
         amount_paid=amount_paid, provider=provider, notes=notes, request=request,
-        nightly_rate=nightly_rate, source_key=source_key,
+        nightly_rate=nightly_rate, source_key=source_key, cash_session_reference=cash_session_reference,
     )
     try:
         with transaction.atomic():
@@ -291,7 +294,7 @@ def extend_booking(*, booking, staff_user, new_check_out=None, additional_nights
 
 def _extend_booking_atomic(*, booking, staff_user, new_check_out=None, additional_nights=None,
                            amount_paid=None, provider="", notes="", request=None,
-                           nightly_rate=None, source_key=None):
+                           nightly_rate=None, source_key=None, cash_session_reference=""):
     """Extend a stay, take the money and record the history.
 
     Everything happens in ONE transaction: the availability re-check, the
@@ -425,6 +428,10 @@ def _extend_booking_atomic(*, booking, staff_user, new_check_out=None, additiona
     if paid > _ZERO:
         from apps.payments.services.payment_service import record_offline_payment
 
+        if cash_session_reference and (provider or "CASH") != "CASH":
+            raise PaymentError("A cash drawer is only valid for cash payments.")
+        if cash_session_reference and not source_key:
+            raise PaymentError("Cash drawer collection requires an extension retry key.")
         payment = record_offline_payment(
             booking=booking,
             staff_user=staff_user,
@@ -432,6 +439,10 @@ def _extend_booking_atomic(*, booking, staff_user, new_check_out=None, additiona
             provider=provider or "CASH",
             notes=(notes or f"Stay extension to {target}")[:255],
             request=request,
+            cash_session_reference=cash_session_reference,
+            idempotency_key=source_key if cash_session_reference else "",
+            include_unbilled=False if cash_session_reference else True,
+            stay_only=bool(cash_session_reference),
         )
 
     extension = BookingExtension.objects.create(

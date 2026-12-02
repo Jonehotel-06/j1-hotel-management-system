@@ -199,9 +199,9 @@ class MiniMartAPITests(RetailFixtures, BaseAPITestCase):
         self.assertEqual(self.client.get(MART+'sales/',{'page':'-1'}).status_code,400)
         self.assertEqual(self.client.get(MART+'sales/',{'search':'no-match'}).data['data']['count'],0)
 
-    def test_receptionist_history_is_own_only_management_sees_all(self):
+    def test_receptionist_history_is_shared_across_shifts(self):
         self.checkout();self.auth(self.other)
-        self.assertEqual(self.client.get(MART+'sales/').data['data']['count'],0)
+        self.assertEqual(self.client.get(MART+'sales/').data['data']['count'],1)
         self.auth(make_staff('boss@staff.dev',role=User.Role.ADMIN))
         self.assertEqual(self.client.get(MART+'sales/').data['data']['count'],1)
 

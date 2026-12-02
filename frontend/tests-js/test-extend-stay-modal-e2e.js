@@ -73,7 +73,7 @@ function html404() {
 }
 
 /* Boot a document with the shipped scripts, then open the dialog. */
-async function openDialog({ quoteResponse, history } = {}) {
+async function openDialog({ quoteResponse, history, drawer = true } = {}) {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", {
     url: "https://www.jonehotel.test/dashboard/check-in.html",
     runScripts: "outside-only",
@@ -102,6 +102,7 @@ async function openDialog({ quoteResponse, history } = {}) {
     window.eval(fs.readFileSync(path.join(FRONTEND, f), "utf8"));
   }
 
+  window.API.list = async () => ({data: drawer ? [{reference: "CS-TEST", status: "OPEN"}] : []});
   const done = window.JONE.dashboard.extendStayModal(BOOKING, {});
   await new Promise((r) => setTimeout(r, 60));
   const doc = window.document;
@@ -137,7 +138,7 @@ test("a typed date is priced by the server and then extended", { skip: SKIP }, a
 
   const confirmCall = calls.find((c) => c.url.includes("/extend-stay/"));
   assert.ok(confirmCall, "Confirm must reach extend-stay");
-  assert.equal(JSON.stringify(confirmCall.body), '{"new_check_out":"2026-11-18","provider":"CASH","notes":""}');
+  assert.equal(JSON.stringify(confirmCall.body), '{"new_check_out":"2026-11-18","provider":"CASH","notes":"","cash_session_reference":"CS-TEST"}');
   assert.equal(doc.querySelector(".modal-panel"), null, "and the dialog closes on success");
 });
 
@@ -153,7 +154,7 @@ test("typed nights travel as additional_nights", { skip: SKIP }, async () => {
   doc.querySelector("form.modal-body").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   await new Promise((r) => setTimeout(r, 200));
   const confirmCall = calls.find((c) => c.url.includes("/extend-stay/"));
-  assert.equal(JSON.stringify(confirmCall.body), '{"additional_nights":3,"provider":"CASH","notes":""}');
+  assert.equal(JSON.stringify(confirmCall.body), '{"additional_nights":3,"provider":"CASH","notes":"","cash_session_reference":"CS-TEST"}');
 });
 
 test("an endpoint the API does not serve is reported as that, and nothing is sent", { skip: SKIP }, async () => {
@@ -184,4 +185,14 @@ test("a stay the server says cannot be extended is refused before the desk types
   assert.equal(doc.querySelector("[data-ex-date]").disabled, true);
   assert.equal(doc.querySelector("[data-ex-nights]").disabled, true);
   assert.match(doc.querySelector("[data-ex-dates-error]").textContent, /no physical room assigned/i);
+});
+
+ test("cash extension requires the cashier drawer before submission", { skip: SKIP }, async () => {
+  const { window, doc, calls } = await openDialog({ drawer: false });
+  type(window, doc.querySelector("[data-ex-nights]"), "2");
+  await new Promise((r) => setTimeout(r, 400));
+  doc.querySelector("form.modal-body").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(calls.some((c) => c.url.includes("/extend-stay/")), false);
+  assert.match(doc.querySelector("[data-ex-error]").textContent, /open your own cash drawer/i);
 });
