@@ -10,6 +10,18 @@ staff_urlpatterns = [
     path("reception/minimart/products/", reception_views.MiniMartProductsView.as_view(), name="minimart-products"),
     path("reception/minimart/checkout/", reception_views.MiniMartCheckoutView.as_view(), name="minimart-checkout"),
     path("reception/minimart/sales/", reception_views.MiniMartHistoryView.as_view(), name="minimart-sales"),
+    # Scoped Mini Mart returns/refunds/receipts. These are deliberately NOT
+    # mounted under the bar/restaurant POS return routes: reception has no
+    # pos.return.* grant, and the restaurant workflow cannot reverse a
+    # Mini Mart sale's OTHER_OPERATING revenue or retail stock links.
+    path("reception/minimart/sales/<str:reference>/return-preview/",
+         reception_views.MiniMartSaleReturnPreviewView.as_view(), name="minimart-return-preview"),
+    path("reception/minimart/sales/<str:reference>/returns/",
+         reception_views.MiniMartSaleReturnListCreateView.as_view(), name="minimart-returns"),
+    path("reception/minimart/sales/<str:reference>/receipt/",
+         reception_views.MiniMartSaleReceiptView.as_view(), name="minimart-receipt"),
+    path("reception/minimart/returns/<str:reference>/refund/",
+         reception_views.MiniMartRefundConfirmView.as_view(), name="minimart-return-refund"),
     path("laundry/", views.LaundryOrderListCreateView.as_view(), name="laundry-orders"),
     path("laundry/<str:reference>/assign/", views.LaundryOrderAssignView.as_view(), name="laundry-assign"),
     path("laundry/<str:reference>/status/", views.LaundryOrderStatusView.as_view(), name="laundry-status"),

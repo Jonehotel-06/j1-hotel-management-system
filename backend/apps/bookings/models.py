@@ -18,6 +18,7 @@ import secrets
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import Q
 
 from apps.core.models import TimeStampedModel
 from apps.offers.models import Offer
@@ -418,3 +419,132 @@ class RoomOccupant(TimeStampedModel):
 
     def __str__(self):
         return f"{self.full_name or 'Guest'} <{self.email}> · Room {self.booking_room.room.room_number}"
+
+
+class BookingRoomNight(TimeStampedModel):
+    """Durable per-room, per-night price evidence for one booking assignment.
+
+    Most bookings still use the historical booking-level allocation.  A
+    cross-room-type move creates these rows for every room/night so the moved
+    room can be repriced without changing another room or an elapsed night.
+    Rows are versioned: an unposted night may be superseded by a new revision,
+    while the old row remains as evidence.  Posted nights are frozen and point
+    at the immutable accommodation transaction that recognised them.
+    """
+
+    class Source(models.TextChoices):
+        ORIGINAL = "ORIGINAL", "Original booking"
+        CROSS_TYPE = "CROSS_TYPE", "Cross-room-type change"
+        ROOM_CHANGE = "ROOM_CHANGE", "Same-type room change"
+        EXTENSION = "EXTENSION", "Stay extension"
+        RESCHEDULE = "RESCHEDULE", "Rescheduled stay"
+        MODIFIED = "MODIFIED", "Modified stay"
+
+    booking = models.ForeignKey(Booking, on_delete=models.PROTECT, related_name="room_nights")
+    booking_room = models.ForeignKey(BookingRoom, on_delete=models.PROTECT, related_name="night_prices")
+    service_date = models.DateField(db_index=True)
+    room = models.ForeignKey(Room, on_delete=models.PROTECT, related_name="booking_night_prices")
+    room_type = models.ForeignKey(RoomType, on_delete=models.PROTECT, related_name="booking_night_prices")
+    revision = models.PositiveIntegerField(default=1)
+    is_current = models.BooleanField(default=True, db_index=True)
+
+    base_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    extra_guest_fee = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    net_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    service_fee_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    total_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    currency = models.CharField(max_length=3, default="NGN")
+
+    source = models.CharField(max_length=20, choices=Source.choices, default=Source.ORIGINAL)
+    source_reference = models.CharField(max_length=80, blank=True, default="", db_index=True)
+    posted_transaction = models.ForeignKey(
+        "finance.FinancialTransaction", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="booking_room_nights",
+    )
+    posted_at = models.DateTimeField(null=True, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="booking_room_nights_created",
+    )
+
+    class Meta:
+        ordering = ["service_date", "booking_room_id", "revision"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["booking_room", "service_date", "revision"],
+                name="unique_booking_room_night_revision",
+            ),
+            models.CheckConstraint(
+                condition=Q(revision__gte=1), name="booking_room_night_positive_revision"
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["booking", "service_date", "is_current"]),
+            models.Index(fields=["booking_room", "service_date", "is_current"]),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.booking.booking_reference} · room {self.room_id} · "
+            f"{self.service_date} · rev {self.revision}"
+        )
+
+
+class BookingRoomChange(TimeStampedModel):
+    """One confirmed cross-room-type move and its server-side price evidence."""
+
+    class Status(models.TextChoices):
+        CONFIRMED = "CONFIRMED", "Confirmed"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    reference = models.CharField(max_length=64, unique=True, db_index=True)
+    idempotency_key = models.CharField(max_length=120, null=True, blank=True, unique=True)
+    booking = models.ForeignKey(Booking, on_delete=models.PROTECT, related_name="room_type_changes")
+    booking_room = models.ForeignKey(
+        BookingRoom, on_delete=models.PROTECT, related_name="room_type_changes"
+    )
+    from_room = models.ForeignKey(
+        Room, on_delete=models.PROTECT, related_name="room_type_changes_from"
+    )
+    to_room = models.ForeignKey(
+        Room, on_delete=models.PROTECT, related_name="room_type_changes_to"
+    )
+    from_room_type = models.ForeignKey(
+        RoomType, on_delete=models.PROTECT, related_name="room_type_changes_from"
+    )
+    to_room_type = models.ForeignKey(
+        RoomType, on_delete=models.PROTECT, related_name="room_type_changes_to"
+    )
+    effective_date = models.DateField(db_index=True)
+    nights_repriced = models.PositiveIntegerField(default=0)
+    old_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    new_total = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    difference = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    outstanding_balance = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    credit_balance = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    currency = models.CharField(max_length=3, default="NGN")
+    discount_source = models.CharField(max_length=30, blank=True, default="")
+    discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    reason = models.CharField(max_length=255, blank=True, default="")
+    metadata = models.JSONField(default=dict, blank=True)
+    processed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="booking_room_changes_processed",
+    )
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.CONFIRMED, db_index=True
+    )
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [
+            models.Index(fields=["booking", "-created_at"]),
+            models.Index(fields=["booking_room", "-created_at"]),
+        ]
+
+    def __str__(self):
+        return f"{self.reference} · {self.booking.booking_reference} · {self.from_room} → {self.to_room}"

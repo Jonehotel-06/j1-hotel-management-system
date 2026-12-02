@@ -322,22 +322,85 @@
     JONE.icons.inject(host);
   }
 
+  function money(value) { return JONE.formatNaira(value || 0); }
+
+  async function previewAndConfirmCrossType(room, reason) {
+    var preview=await window.API.previewCrossTypeRoom(ref, {
+      assignment_id: Number(currentChangeAssignmentId), room_id: Number(room.id),
+      reason: reason || ""
+    });
+    var data=preview.data || {};
+    var lines=(data.nights || []).map(function(night){
+      return '<tr><td>'+JONE.esc(night.service_date)+'</td><td class="num">'+money(night.total_amount)+'</td></tr>';
+    }).join("");
+    var body=JONE.el("div", {class:"cross-type-preview"});
+    body.innerHTML='<p><strong>Room '+JONE.esc(data.from_room)+' ('+JONE.esc(data.from_room_type)+') → Room '+
+      JONE.esc(data.to_room)+' ('+JONE.esc(data.to_room_type)+')</strong></p>'+
+      '<p class="caption">'+JONE.esc(data.policy || "")+'</p>'+
+      '<dl class="profile-grid"><div><dt>Remaining nights repriced</dt><dd>'+JONE.esc(data.nights_repriced)+'</dd></div>'+
+      '<div><dt>Moved room now</dt><dd>'+money(data.moved_room_current_share)+'</dd></div>'+
+      '<div><dt>Moved room after change</dt><dd>'+money(data.moved_room_new_total)+'</dd></div>'+
+      '<div><dt>New booking total</dt><dd>'+money(data.new_booking_total)+'</dd></div>'+
+      '<div><dt>Payments retained</dt><dd>'+money(data.amount_paid)+'</dd></div>'+
+      '<div><dt>Balance due</dt><dd>'+money(data.outstanding_balance)+'</dd></div>'+
+      '<div><dt>Guest credit</dt><dd>'+money(data.credit_balance)+'</dd></div>'+
+      '<div><dt>Discount applied</dt><dd>'+money(data.discount_amount)+' · '+JONE.esc(data.discount_source || "none")+'</dd></div></dl>'+
+      '<div class="table-wrap"><table class="table"><thead><tr><th>Night</th><th class="num">Amount</th></tr></thead><tbody>'+lines+'</tbody></table></div>'+
+      '<div class="form-actions"><button type="button" class="btn btn-accent" data-confirm-cross-type>Confirm room-type change</button></div>';
+    var confirmModal=JONE.ui.modal.open({title:"Confirm cross-room-type change",body:body,size:"modal-lg"});
+    body.querySelector("[data-confirm-cross-type]").addEventListener("click", async function(){
+      this.disabled=true;
+      try{
+        var result=await window.API.confirmCrossTypeRoom(ref, {
+          assignment_id: Number(currentChangeAssignmentId), room_id: Number(room.id),
+          reason: reason || "",
+          idempotency_key: "room-change-"+ref+"-"+currentChangeAssignmentId+"-"+room.id+"-"+Date.now()
+        });
+        JONE.ui.toast((result && result.message) || "Room type changed.", "success");
+        if(confirmModal && confirmModal.close) confirmModal.close();
+        var changeModal=document.querySelector(".modal [data-room-change-modal]");
+        if(changeModal){var closer=changeModal.closest(".modal").querySelector("[data-fm-cancel]"); if(closer) closer.click();}
+        await load();
+      }catch(err){
+        this.disabled=false;
+        JONE.ui.toast((err && err.message) || "The room-type change could not be completed.", "error");
+      }
+    });
+  }
+
+  var currentChangeAssignmentId=null;
+
   async function changeRoom(id) {
     var assignment = ((book && book.room_assignments) || []).find(function(row){return String(row.id)===String(id);});
     if(!assignment) return;
+    currentChangeAssignmentId=id;
     try {
       var base=window.APP_CONFIG.API_ENDPOINTS.booking.replace(/\/$/, "");
       var result=await window.API.request(base+"/"+encodeURIComponent(ref)+"/rooms/"+encodeURIComponent(id)+"/replacement-options/");
-      var rooms=(result.data && result.data.rooms)||[];
-      if(!rooms.length){JONE.ui.toast("No suitable replacement rooms are available for these dates.","error");return;}
-      var saved=await JONE.dashboard.formModal({title:"Change Room "+assignment.room_number, submitText:"Change room", fields:[
-        {name:"room_id",label:"Available replacement room",type:"select",required:true,options:rooms.map(function(room){return {value:String(room.id),label:"Room "+room.room_number+" · floor "+room.floor};})},
+      var sameType=(result.data && result.data.rooms)||[];
+      var crossType=(result.data && result.data.cross_type_rooms)||[];
+      if(!sameType.length && !crossType.length){JONE.ui.toast("No suitable replacement rooms are available for these dates.","error");return;}
+      var options=sameType.map(function(room){
+        return {value:"same:"+room.id,label:"Room "+room.room_number+" · "+(room.room_type || "same type")+" · floor "+room.floor};
+      }).concat(crossType.map(function(room){
+        return {value:"cross:"+room.id,label:"Room "+room.room_number+" · "+room.room_type+" · "+money(room.total_for_remaining_nights)+" for remaining nights"};
+      }));
+      var saved=await JONE.dashboard.formModal({title:"Change Room "+assignment.room_number, submitText:"Continue", fields:[
+        {name:"room_choice",label:"Available replacement room",type:"select",required:true,options:options},
         {name:"reason",label:"Reason for room change",type:"textarea",rows:2,help:"Recorded in the audit history."}
       ], onSubmit:async function(values){
-        var response=await window.API.assignRoom(ref,id,values.room_id,{reason:values.reason||""});
+        var parts=String(values.room_choice || "").split(":");
+        var kind=parts[0], roomId=parts[1];
+        if(kind==="cross"){
+          var cross=crossType.find(function(room){return String(room.id)===String(roomId);});
+          await previewAndConfirmCrossType(cross, values.reason || "");
+          return {message:"Review the repriced nights and confirm."};
+        }
+        var reasonEl=document.querySelector("[name=reason]");
+        var response=await window.API.assignRoom(ref,id,roomId,{reason:(reasonEl && reasonEl.value) || values.reason || ""});
         return {message:response.message||"Room changed."};
       }});
-      if(saved){JONE.ui.toast("Room changed successfully.","success");await load();}
+      if(saved){JONE.ui.toast(saved.message || "Room changed successfully.","success");await load();}
     } catch(err) { JONE.ui.toast((err&&err.message)||"Could not load available rooms.","error"); }
   }
 

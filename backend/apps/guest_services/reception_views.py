@@ -13,8 +13,22 @@ from apps.core.permissions import HasCapability
 from apps.core.responses import success_response
 from apps.inventory.models import StockBalance
 from apps.finance.models import CashSession
-from .models import MiniMartCategory, MiniMartProduct, MiniMartSale
+from .models import MiniMartCategory, MiniMartProduct, MiniMartSale, MiniMartReturn
 from .minimart_service import assert_seller, complete_sale
+from .minimart_return_serializers import (
+    MiniMartReceiptIssueSerializer,
+    MiniMartReceiptQuerySerializer,
+    MiniMartRefundConfirmSerializer,
+    MiniMartReturnCreateSerializer,
+)
+from .minimart_return_service import (
+    confirm_minimart_return_refund,
+    issue_minimart_receipt,
+    receipt_payload,
+    record_minimart_return,
+    return_payload,
+    sale_return_preview,
+)
 from .services.breakfast_occupancy import (
     breakfast_bookings, breakfast_occupant_context, breakfast_room_numbers, eligible_occupants,
 )
@@ -270,14 +284,25 @@ def sale_payload(sale):
         payment_method = None
         payment_reference = None
         amount_paid = "0.00"
+    from .minimart_return_service import _receipt_state, captured_total, returned_amount_total
+    _basis, printable, blocked_reason = _receipt_state(order)
+    returned_total = returned_amount_total(order)
+    captured = captured_total(order)
     return {"reference": order.reference, "created_at": sale.created_at,
             "customer_type": "GUEST" if sale.guest_id else "WALK_IN", "guest_name": order.guest_name,
             "room_number": sale.room_number, "booking_reference": sale.booking.booking_reference if sale.booking_id else None,
-            "total": str(order.net_total), "payment_method": payment_method,
+            "total": str(order.net_total), "original_total": str(order.total_amount),
+            "returned_amount": str(returned_total),
+            "amount_paid": str(captured), "outstanding_balance": str(max(order.net_total - captured, Decimal("0.00"))),
+            "payment_method": payment_method,
             "payment_reference": payment_reference,
-            "amount_paid": amount_paid,
             "payment_status": order.settlement_status, "staff_name": order.created_by.full_name if order.created_by else "—",
-            "lines": [{"name": l.order_line.item_name, "quantity": l.order_line.quantity,
+            "payment_basis": "ROOM_FOLIO" if order.folio_id else "DIRECT_TENDER",
+            "receipt_printable": printable,
+            "receipt_blocked_reason": blocked_reason,
+            "return_count": sale.returns.count(),
+            "lines": [{"id": l.pk, "order_line_id": l.order_line_id,
+                       "name": l.order_line.item_name, "quantity": l.order_line.quantity,
                        "price": str(l.order_line.unit_price), "total": str(l.order_line.line_total)}
                       for l in sale.lines.select_related("order_line")]}
 
@@ -357,3 +382,140 @@ class MiniMartHistoryView(APIView):
                                  "summary": {"total_sales": str(total), "transactions": count, "items_sold": sum(best.values()),
                                              "best_selling": [{"name": n, "quantity": q} for n, q in best.most_common(5)],
                                              "low_stock": [r for r in catalogue() if r["low_stock"]]}})
+
+
+def _sale_for_return(lookup):
+    sale = MiniMartSale.objects.select_related(
+        "order", "order__folio", "order__charge_transaction", "guest", "booking", "order__created_by",
+    ).filter(order__reference=lookup).first()
+    if sale is None:
+        from rest_framework.exceptions import NotFound
+        raise NotFound("Mini Mart sale not found.")
+    return sale
+
+
+class MiniMartSaleReturnPreviewView(APIView):
+    """Authoritative returnable lines, values and refund ceiling for one sale."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, reference):
+        from .minimart_return_service import _require
+        _require(request.user, "minimart.return.record", "Mini Mart return access is required.")
+        return success_response(sale_return_preview(_sale_for_return(reference)))
+
+
+class MiniMartSaleReturnListCreateView(APIView):
+    """List or record Mini Mart returns against a specific sale."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, reference):
+        from .minimart_return_service import _require
+        _require(request.user, "minimart.return.record", "Mini Mart return access is required.")
+        sale = _sale_for_return(reference)
+        rows = sale.returns.select_related(
+            "order", "recorded_by", "refund_recorded_by",
+        ).prefetch_related("lines__restock_movement").order_by("-created_at", "-pk")
+        return success_response({
+            "sale_reference": sale.order.reference,
+            "results": [return_payload(row) for row in rows],
+        })
+
+    def post(self, request, reference):
+        serializer = MiniMartReturnCreateSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        cash_session = None
+        if data.get("cash_session_reference"):
+            cash_session = CashSession.objects.filter(
+                reference=data["cash_session_reference"],
+                cashier=request.user,
+                status=CashSession.Status.OPEN,
+            ).first()
+            if cash_session is None:
+                raise ValidationError({"cash_session_reference": "Use your own open cashier session."})
+        record, created = record_minimart_return(
+            sale=_sale_for_return(reference),
+            lines=data["lines"],
+            actor=request.user,
+            reason=data.get("reason", ""),
+            notes=data.get("notes", ""),
+            received_by=data.get("received_by", ""),
+            refund_method=data.get("refund_method", MiniMartReturn.RefundMethod.NONE),
+            cash_session=cash_session,
+            idempotency_key=data["idempotency_key"],
+            request=request,
+        )
+        return success_response(
+            {"created": created, "return": return_payload(record)},
+            message=(
+                "Mini Mart return recorded." if created
+                else "This Mini Mart return was already recorded."
+            ),
+            status=201 if created else 200,
+        )
+
+
+class MiniMartRefundConfirmView(APIView):
+    """Confirm a card/bank payout or complete a drawer cash refund."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, reference):
+        serializer = MiniMartRefundConfirmSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        record = MiniMartReturn.objects.select_related("order", "sale").filter(
+            reference=reference
+        ).first()
+        if record is None:
+            from rest_framework.exceptions import NotFound
+            raise NotFound("Mini Mart return not found.")
+        cash_session = None
+        if data.get("cash_session_reference"):
+            cash_session = CashSession.objects.filter(
+                reference=data["cash_session_reference"],
+                cashier=request.user,
+                status=CashSession.Status.OPEN,
+            ).first()
+            if cash_session is None:
+                raise ValidationError({"cash_session_reference": "Use your own open cashier session."})
+        record = confirm_minimart_return_refund(
+            record=record,
+            actor=request.user,
+            refund_method=data.get("refund_method", ""),
+            provider_reference=data.get("provider_reference", ""),
+            succeeded=data.get("succeeded", True),
+            failure_reason=data.get("failure_reason", ""),
+            cash_session=cash_session,
+            request=request,
+        )
+        return success_response({"return": return_payload(record)})
+
+
+class MiniMartSaleReceiptView(APIView):
+    """Return the authoritative receipt payload; optionally record issuance."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, reference):
+        from .minimart_return_service import _require
+        _require(request.user, "minimart.receipt.print", "Mini Mart receipt access is required.")
+        query = MiniMartReceiptQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        sale = _sale_for_return(reference)
+        return success_response(receipt_payload(sale, width=query.validated_data["width"]))
+
+    def post(self, request, reference):
+        serializer = MiniMartReceiptIssueSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        sale = _sale_for_return(reference)
+        receipt = issue_minimart_receipt(
+            sale=sale, actor=request.user, width=serializer.validated_data["width"],
+        )
+        return success_response(
+            {"receipt": receipt.payload, "receipt_reference": receipt.reference},
+            message="Mini Mart receipt issued.",
+            status=201,
+        )

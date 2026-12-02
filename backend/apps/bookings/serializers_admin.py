@@ -114,7 +114,10 @@ class AdminBookingDetailSerializer(AdminBookingListSerializer):
             "expires_at", "checked_in_at", "checked_out_at", "cancelled_at", "updated_at",
             "can_check_in", "check_in_blocked_reason",
             "rooms_checked_in", "rooms_awaiting_arrival", "rooms_not_arrived",
+            "room_type_changes", "room_nights",
         ]
+    room_type_changes = serializers.SerializerMethodField()
+    room_nights = serializers.SerializerMethodField()
 
     def get_offer_title(self, obj):
         return obj.offer.title if obj.offer_id else None
@@ -138,6 +141,38 @@ class AdminBookingDetailSerializer(AdminBookingListSerializer):
 
     def get_rooms_not_arrived(self, obj) -> int:
         return sum(1 for assignment in self._assignments(obj) if assignment.not_arrived_at is not None)
+
+    def get_room_type_changes(self, obj):
+        return [
+            {
+                "reference": change.reference,
+                "assignment_id": change.booking_room_id,
+                "from_room": change.from_room.room_number,
+                "to_room": change.to_room.room_number,
+                "from_room_type": change.from_room_type.name,
+                "to_room_type": change.to_room_type.name,
+                "effective_date": change.effective_date,
+                "nights_repriced": change.nights_repriced,
+                "old_total": money(change.old_total),
+                "new_total": money(change.new_total),
+                "difference": money(change.difference),
+                "amount_paid": money(change.amount_paid),
+                "outstanding_balance": money(change.outstanding_balance),
+                "credit_balance": money(change.credit_balance),
+                "discount_source": change.discount_source,
+                "discount_amount": money(change.discount_amount),
+                "reason": change.reason,
+                "processed_by": getattr(change.processed_by, "full_name", "") or "",
+                "created_at": change.created_at,
+            }
+            for change in obj.room_type_changes.select_related(
+                "from_room", "to_room", "from_room_type", "to_room_type", "processed_by"
+            ).order_by("-created_at", "-pk")[:20]
+        ]
+
+    def get_room_nights(self, obj):
+        from .services.room_pricing_service import room_night_payload
+        return room_night_payload(obj)
 
 
 class RoomGuestsRoomSerializer(serializers.Serializer):
@@ -341,6 +376,21 @@ class AdminBookingModifySerializer(serializers.Serializer):
 class AssignRoomSerializer(serializers.Serializer):
     assignment_id = serializers.IntegerField(min_value=1)
     room_id = serializers.IntegerField(min_value=1)
+
+
+class CrossTypeRoomChangeSerializer(serializers.Serializer):
+    """Request a cross-room-type move. The server prices it; the client does not."""
+
+    assignment_id = serializers.IntegerField(min_value=1)
+    room_id = serializers.IntegerField(min_value=1)
+    reason = serializers.CharField(required=False, allow_blank=True, max_length=255, default="")
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=120, default="")
+
+    def to_internal_value(self, data):
+        unknown = set(data) - set(self.fields)
+        if unknown:
+            raise serializers.ValidationError({key: "This field is not accepted." for key in unknown})
+        return super().to_internal_value(data)
 
 
 class RecordActionSerializer(serializers.Serializer):

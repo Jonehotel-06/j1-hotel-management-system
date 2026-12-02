@@ -72,6 +72,56 @@ def occupied_night_components(stay, service_date: date):
     components = _night_components(booking, service_date)
     room_count = int(booking.number_of_rooms or 1)
     assignments = list(booking.room_assignments.select_related("room").order_by("pk"))
+    # A cross-room-type move (or any other durable per-room/per-night price
+    # change) stores the authoritative amounts per assignment/night.  When
+    # those rows exist they are the source of truth: dividing the current
+    # booking total here would revalue an elapsed night or another room.
+    # Posted rows also carry the immutable transaction that recognised them.
+    from apps.bookings.models import BookingRoomNight
+
+    night_rows = list(
+        BookingRoomNight.objects.filter(
+            booking=booking, service_date=service_date, is_current=True,
+        ).select_related("booking_room", "room")
+    )
+    if night_rows:
+        by_assignment = {row.booking_room_id: row for row in night_rows}
+        occupancy = {}
+        for row in stay.stay_rooms.filter(booking_room__isnull=False).select_related("room").order_by("pk"):
+            occupancy.setdefault(row.booking_room_id, []).append(row)
+        room_details = []
+        for assignment in assignments:
+            row = by_assignment.get(assignment.pk)
+            if row is None or assignment.checked_in_at is None:
+                continue
+            arrival = timezone.localtime(assignment.checked_in_at).date()
+            if arrival > service_date or not assignment.check_in <= service_date < assignment.check_out:
+                continue
+            history = occupancy.get(assignment.pk, [])
+            active = []
+            for stay_room in history:
+                started = stay_room.actual_check_in_at or stay_room.assigned_at
+                if started and timezone.localtime(started).date() > service_date:
+                    continue
+                if stay_room.released_at and timezone.localtime(stay_room.released_at).date() <= service_date:
+                    continue
+                active.append(stay_room)
+            if history and not active:
+                continue
+            stay_room = active[-1] if active else None
+            room_details.append({
+                "booking_room_id": assignment.pk,
+                "room_number": (stay_room.room.room_number if stay_room else row.room.room_number),
+                "net": str(_money(row.net_amount)),
+                "tax": str(_money(row.tax_amount)),
+                "service_fee": str(_money(row.service_fee_amount)),
+            })
+        totals = [
+            sum((Decimal(row["net"]) for row in room_details), Decimal("0.00")),
+            sum((Decimal(row["tax"]) for row in room_details), Decimal("0.00")),
+            sum((Decimal(row["service_fee"]) for row in room_details), Decimal("0.00")),
+        ]
+        return tuple(totals), room_details
     if room_count <= 1 and not any(a.checked_in_at for a in assignments):
         return components, []
     if len(assignments) > room_count:
@@ -216,6 +266,19 @@ def post_accommodation_charge_for_night(*, stay, service_date: date, actor=None)
     from .payment_collection_service import apply_unallocated_payments_for_booking
 
     apply_unallocated_payments_for_booking(booking=booking, folio=folio, actor=actor)
+    # Freeze the per-room/night rows this transaction recognised.  Once posted,
+    # a later room move must not silently rewrite them; any correction has to
+    # be an explicit finance adjustment.
+    from apps.bookings.models import BookingRoomNight
+
+    BookingRoomNight.objects.filter(
+        booking=booking, service_date=service_date, is_current=True,
+        posted_transaction__isnull=True,
+    ).update(
+        posted_transaction=financial_transaction,
+        posted_at=timezone.now(),
+        updated_at=timezone.now(),
+    )
     return financial_transaction, created
 
 

@@ -1023,6 +1023,16 @@ const API = (() => {
      reservations under a lock. Sending a bare { room } used to be accepted as
      a no-op success (D7) — both identifiers are now required and validated
      here, before the request leaves the browser. */
+  const crossTypeRoomOptions = (lookup, assignmentId, opts = {}) => {
+    const base = BOOKINGS_EP();
+    if (!base) throw notConfigured("bookings");
+    return get(`${base}/${encodeURIComponent(lookup)}/rooms/${encodeURIComponent(assignmentId)}/cross-type-options/`, opts);
+  };
+  const previewCrossTypeRoom = (lookup, payload, opts = {}) =>
+    bookingAction("cross-type-preview", lookup, payload || {}, opts);
+  const confirmCrossTypeRoom = (lookup, payload, opts = {}) =>
+    bookingAction("cross-type-room", lookup, payload || {}, opts);
+
   const assignRoom = (lookup, assignmentId, roomId, opts = {}) => {
     const asPositiveInt = (value, label) => {
       const numeric = typeof value === "number" ? value : Number.parseInt(String(value ?? ""), 10);
@@ -1435,7 +1445,8 @@ const API = (() => {
     confirmBooking, staffCancelBooking, checkInBooking, checkOutBooking, bookingFolioClearance,
     saveBookingRoomGuests, checkInBookingRoom,
     settleBookingBalance,
-    noShowBooking, assignRoom, recordPayment, listPayrollSalaryPayments,
+    noShowBooking, assignRoom, crossTypeRoomOptions, previewCrossTypeRoom,
+    confirmCrossTypeRoom, recordPayment, listPayrollSalaryPayments,
     recordPayrollSalaryPayment, reversePayrollSalaryPayment, searchBookings, searchCheckout,
     submitPosOrder, updatePosOrderStatus, capturePosTender, updatePosKitchenTicketStatus, openPosCashSession, closePosCashSession,
     listReturnablePosOrders, listPosOrderReturns, previewPosOrderReturn, recordPosOrderReturn, confirmPosReturnRefund,

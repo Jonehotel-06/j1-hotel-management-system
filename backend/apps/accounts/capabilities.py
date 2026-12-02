@@ -46,6 +46,12 @@ CAPABILITY_DEFINITIONS = (
      "Record untouched, unopened items returned by a guest against a delivered bar/restaurant order."),
     ("pos.return.refund", "Pay out return refunds", "POS",
      "Complete the refund owed when unopened items are returned, within the configured money controls."),
+    ("minimart.return.record", "Record Mini Mart returns", "Mini Mart",
+     "Record stock and bill corrections for goods returned against a Mini Mart sale."),
+    ("minimart.return.refund", "Refund Mini Mart returns", "Mini Mart",
+     "Pay a Mini Mart return refund through the controlled cash/provider workflow."),
+    ("minimart.receipt.print", "Print Mini Mart receipts", "Mini Mart",
+     "Issue an authoritative thermal receipt for a Mini Mart sale."),
     ("kitchen.queue.view", "View production queues", "Kitchen", "View the user's assigned kitchen or bar production queue."),
     ("kitchen.ticket.manage", "Progress production tickets", "Kitchen", "Start, mark ready, or complete assigned production tickets."),
     ("guest_request.manage", "Manage guest requests", "Guest services", "Create or progress permitted guest requests."),
@@ -114,6 +120,7 @@ ROLE_CAPABILITY_CODES = {
         "cash_session.close", "expense.manage", "expense.approve",
         "pos.order.manage", "pos.menu.manage", "restaurant.menu.manage", "restaurant.order.manage", "restaurant.table.manage",
         "bar.order.manage", "bar.menu.manage", "pos.return.record", "pos.return.refund",
+        "minimart.return.record", "minimart.return.refund", "minimart.receipt.print",
         "kitchen.queue.view", "kitchen.ticket.manage",
         "guest_request.manage", "guest_request.assign", "housekeeping.task.manage", "housekeeping.task.assign",
         "maintenance.work_order.manage", "maintenance.work_order.assign", "inventory.manage", "inventory.record",
@@ -138,6 +145,10 @@ ROLE_CAPABILITY_CODES = {
         "guest_request.manage", "guest_request.assign", "housekeeping.task.manage", "housekeeping.task.assign",
         "maintenance.work_order.manage", "maintenance.work_order.assign", "attendance.clock", "leave.request",
         "guest_amenity.issue", "breakfast.issue",
+        # Mini Mart returns/refunds/receipts are a reception workflow. These
+        # scoped codes deliberately do NOT grant the bar/restaurant return
+        # endpoints (pos.return.*), which remain management/POS-only.
+        "minimart.return.record", "minimart.return.refund", "minimart.receipt.print",
     }),
     # Historical role: no new assignment can select CASHIER. Its persisted
     # grants are retained for old rows and are copied to WAITER by migration
@@ -173,6 +184,7 @@ ROLE_CAPABILITY_CODES = {
         "expense.manage", "expense.approve", "expense.request",
         "pos.order.manage", "pos.menu.manage", "restaurant.menu.manage", "restaurant.order.manage", "restaurant.table.manage",
         "bar.order.manage", "bar.menu.manage", "pos.return.record", "pos.return.refund",
+        "minimart.return.record", "minimart.return.refund", "minimart.receipt.print",
         "kitchen.queue.view", "kitchen.ticket.manage", "guest_request.manage",
         "guest_request.assign", "housekeeping.task.manage", "housekeeping.task.assign", "maintenance.work_order.manage",
         "maintenance.work_order.assign", "inventory.manage", "inventory.record", "inventory.adjust.approve",

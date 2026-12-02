@@ -1773,6 +1773,10 @@ def assign_room(assignment: BookingRoom, *, new_room: Room, staff_user, request=
     old_number = old_room.room_number
     assignment.room = new_room
     assignment.save(update_fields=["room", "updated_at"])
+    # Keep durable future night rows pointed at the new physical room.  This
+    # is a no-op for a booking that has never needed snapshots.
+    from .room_pricing_service import sync_same_type_assignment
+    sync_same_type_assignment(assignment, new_room=new_room, actor=staff_user)
     if assignment.checked_in_at is not None and booking.status == Booking.Status.CHECKED_IN:
         new_room.status = Room.Status.OCCUPIED
         new_room.save(update_fields=["status", "updated_at"])
@@ -1811,6 +1815,32 @@ def assign_room(assignment: BookingRoom, *, new_room: Room, staff_user, request=
     )
     logger.info("Assignment changed on %s: %s -> %s", booking.booking_reference, old_number, new_room.room_number)
     return assignment
+
+
+def _release_assignment_nights_for_delete(booking, assignments):
+    """Remove unposted night snapshots before deleting assignment rows.
+
+    ``BookingRoomNight.booking_room`` is PROTECTed so financial history cannot
+    be cascaded away.  A whole-stay edit/reschedule is allowed to remove
+    assignments only while none of their nights has been posted; posted nights
+    must go through the controlled finance adjustment path.
+    """
+    from .room_pricing_service import BookingRoomNight
+
+    assignment_ids = [row.pk for row in assignments]
+    if not assignment_ids:
+        return
+    if BookingRoomNight.objects.filter(
+        booking=booking, booking_room_id__in=assignment_ids,
+        posted_transaction__isnull=False,
+    ).exists():
+        raise BookingStateError(
+            "This stay has posted accommodation nights, so its rooms cannot be "
+            "re-assigned by a whole-stay edit. Use a controlled finance adjustment."
+        )
+    BookingRoomNight.objects.filter(
+        booking=booking, booking_room_id__in=assignment_ids,
+    ).delete()
 
 
 @transaction.atomic
@@ -1871,7 +1901,9 @@ def modify_booking(booking: Booking, *, staff_user, data: dict, request=None):
         if new_rooms <= len(current_room_ids):
             keep_ids = current_room_ids[:new_rooms]
             # Freed rooms (when shrinking) must still be free of OTHER bookings.
-            booking.room_assignments.exclude(room_id__in=keep_ids).delete()
+            removed = list(booking.room_assignments.exclude(room_id__in=keep_ids))
+            _release_assignment_nights_for_delete(booking, removed)
+            booking.room_assignments.filter(pk__in=[row.pk for row in removed]).delete()
             new_room_ids = keep_ids
         else:
             extra_needed = new_rooms - len(current_room_ids)
@@ -1923,6 +1955,11 @@ def modify_booking(booking: Booking, *, staff_user, data: dict, request=None):
         )
 
     booking.save()
+    from .room_pricing_service import rebuild_current_nights
+    rebuild_current_nights(
+        booking, actor=staff_user, source="MODIFIED",
+        source_reference=f"modify:{booking.booking_reference}",
+    )
     if changes:
         log_action(
             actor=staff_user, action="BOOKING_MODIFIED", instance=booking, changes=changes,
@@ -2207,6 +2244,8 @@ def reschedule_booking(booking: Booking, *, check_in, check_out, staff_user, req
     if staff_booking:
         booking.room_assignments.update(check_in=check_in, check_out=check_out)
     else:
+        removed = list(booking.room_assignments.all())
+        _release_assignment_nights_for_delete(booking, removed)
         booking.room_assignments.all().delete()
         BookingRoom.objects.bulk_create([
             BookingRoom(booking=booking, room=room, check_in=check_in, check_out=check_out)
@@ -2230,6 +2269,11 @@ def reschedule_booking(booking: Booking, *, check_in, check_out, staff_user, req
         "status", "updated_at",
     ])
     booking.refresh_from_db()
+    from .room_pricing_service import rebuild_current_nights
+    rebuild_current_nights(
+        booking, actor=staff_user, source="RESCHEDULE",
+        source_reference=f"reschedule:{booking.booking_reference}",
+    )
 
     balance_due = booking.amount_due
     overpaid = max(

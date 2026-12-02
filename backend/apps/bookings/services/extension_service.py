@@ -211,7 +211,18 @@ def quote_extension(*, booking, new_check_out=None, additional_nights=None, nigh
     if rate < 0:
         raise InvalidDatesError("The negotiated nightly rate cannot be negative.")
     rooms = max(1, int(booking.number_of_rooms or 1))
-    amount = _q(Decimal(rate) * nights * rooms)
+    # Mixed-room stays price each assignment at its own current per-room rate
+    # (a suite is not charged at the original standard-room rate).  A normal
+    # same-type booking has no snapshots and preserves the exact historical
+    # extension calculation.
+    from .room_pricing_service import extension_room_rates
+    per_room_rates = extension_room_rates(booking)
+    mixed_pricing = any(row.get("uses_snapshot") for row in per_room_rates) if nightly_rate is None else False
+    if nightly_rate is None and per_room_rates and mixed_pricing:
+        nightly_total = sum((row["nightly_rate"] for row in per_room_rates), Decimal("0.00"))
+    else:
+        nightly_total = _q(Decimal(rate) * rooms)
+    amount = _q(Decimal(nightly_total) * nights)
 
     blocked, out_of_service = _blocked_rooms_for_extension(
         booking=booking, previous_check_out=previous_check_out, new_check_out=target
@@ -246,8 +257,18 @@ def quote_extension(*, booking, new_check_out=None, additional_nights=None, nigh
         "total_nights_after_extension": total_nights,
         "nightly_rate": money(rate),
         "number_of_rooms": rooms,
+        "per_room_rates": [
+            {
+                "booking_room_id": row["booking_room_id"],
+                "room_number": row["room_number"],
+                "room_type": row["room_type"],
+                "nightly_rate": money(row["nightly_rate"]),
+            }
+            for row in per_room_rates
+        ],
         "nightly_breakdown": nightly_breakdown(
-            previous_check_out=previous_check_out, nights=nights, rate=rate, rooms=rooms
+            previous_check_out=previous_check_out, nights=nights,
+            rate=(nightly_total if nightly_rate is None else rate), rooms=(1 if mixed_pricing else rooms),
         ),
         "extension_amount": money(amount),
         "currency": booking.currency,
@@ -350,9 +371,18 @@ def _extend_booking_atomic(*, booking, staff_user, new_check_out=None, additiona
     if rate < 0:
         raise InvalidDatesError("The negotiated nightly rate cannot be negative.")
     rooms = max(1, int(booking.number_of_rooms or 1))
-    extension_amount = _q(Decimal(rate) * nights * rooms)
+    from .room_pricing_service import extension_room_rates
+    per_room_rates = extension_room_rates(booking)
+    mixed_pricing = any(row.get("uses_snapshot") for row in per_room_rates) if nightly_rate is None else False
+    if nightly_rate is None and per_room_rates and mixed_pricing:
+        nightly_total = sum((row["nightly_rate"] for row in per_room_rates), Decimal("0.00"))
+    else:
+        nightly_total = _q(Decimal(rate) * rooms)
+    extension_amount = _q(Decimal(nightly_total) * nights)
     breakdown = nightly_breakdown(
-        previous_check_out=previous_check_out, nights=nights, rate=rate, rooms=rooms
+        previous_check_out=previous_check_out, nights=nights,
+        rate=(nightly_total if nightly_rate is None else rate),
+        rooms=(1 if mixed_pricing else rooms),
     )
 
     blocked, out_of_service = _blocked_rooms_for_extension(
@@ -444,6 +474,15 @@ def _extend_booking_atomic(*, booking, staff_user, new_check_out=None, additiona
             include_unbilled=False if cash_session_reference else True,
             stay_only=bool(cash_session_reference),
         )
+
+    # If this stay carries durable per-room/night pricing, the added nights
+    # must carry their own snapshots too — otherwise nightly recognition would
+    # have no row for them and would fall back to dividing the whole booking.
+    from .room_pricing_service import append_extension_nights
+    append_extension_nights(
+        booking, previous_check_out=previous_check_out, new_check_out=target,
+        actor=staff_user, source_reference=f"extension:{source_key or target.isoformat()}",
+    )
 
     extension = BookingExtension.objects.create(
         booking=booking,

@@ -39,6 +39,7 @@ from .serializers_admin import (
     AdminGuestListSerializer,
     AdminGuestUpdateSerializer,
     AssignRoomSerializer,
+    CrossTypeRoomChangeSerializer,
     BookingExtensionConfirmSerializer,
     BookingExtensionQuoteSerializer,
     BookingExtensionSerializer,
@@ -778,12 +779,139 @@ class AdminBookingReplacementRoomsView(APIView):
         if booking.status == Booking.Status.PENDING and (not booking.expires_at or booking.expires_at <= timezone.now()):
             from apps.core.exceptions import BookingStateError
             raise BookingStateError("This pending booking no longer holds a room.")
+        # "Same type" is relative to the assignment's CURRENT room, not the
+        # booking header: after a cross-type move the header type is the
+        # original contract and a same-type assignment guard would reject a
+        # room of that type.  Keep the two option groups coherent.
+        current_type = assignment.room.room_type
         rooms = availability.available_rooms_queryset(
-            room_type=booking.room_type, check_in=assignment.check_in, check_out=assignment.check_out,
+            room_type=current_type, check_in=assignment.check_in, check_out=assignment.check_out,
             exclude_booking_id=booking.pk, exclude_room_ids=booking.room_assignments.values_list("room_id", flat=True),
         ).exclude(status=Room.Status.OCCUPIED)
-        return success_response({"rooms": [{"id": room.pk, "room_number": room.room_number, "floor": room.floor} for room in rooms],
-                                 "check_in": assignment.check_in, "check_out": assignment.check_out})
+        from .services import room_pricing_service
+        cross_type = room_pricing_service.cross_type_room_options(booking, assignment)
+        return success_response({
+            "rooms": [
+                {
+                    "id": room.pk, "room_number": room.room_number, "floor": room.floor,
+                    "room_type_id": current_type.pk, "room_type": current_type.name,
+                }
+                for room in rooms
+            ],
+            "cross_type_rooms": cross_type,
+            "cross_type_enabled": bool(cross_type),
+            "current_room_type_id": assignment.room.room_type_id,
+            "current_room_type": assignment.room.room_type.name,
+            "booking_room_type_id": booking.room_type_id,
+            "check_in": assignment.check_in,
+            "check_out": assignment.check_out,
+        })
+
+
+@extend_schema(tags=["Admin · Bookings"], summary="Preview a cross-room-type change")
+class AdminBookingCrossTypePreviewView(APIView):
+    """Price only the moved room for its remaining nights, without writing."""
+
+    permission_classes = [BookingManageAccess]
+
+    def post(self, request, lookup):
+        booking = _get_admin_booking(lookup)
+        serializer = CrossTypeRoomChangeSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        payload = serializer.validated_data
+        assignment = booking.room_assignments.select_related("room", "room__room_type").filter(
+            pk=payload["assignment_id"]
+        ).first()
+        if assignment is None:
+            raise NotFound("Room assignment not found on this booking.")
+        room = Room.objects.select_related("room_type").filter(pk=payload["room_id"]).first()
+        if room is None:
+            raise NotFound("Room not found.")
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services import room_pricing_service
+        try:
+            preview = room_pricing_service.preview_cross_type_room_change(
+                booking=booking, assignment=assignment, new_room=room, actor=request.user,
+            )
+        except DjangoValidationError as exc:
+            detail = getattr(exc, "message_dict", None) or getattr(exc, "messages", None) or str(exc)
+            raise DRFValidationError(detail)
+        return success_response(preview)
+
+
+@extend_schema(tags=["Admin · Bookings"], summary="Confirm a cross-room-type change")
+class AdminBookingCrossTypeConfirmView(_BookingActionView):
+    """Move one room to another type and persist per-room/night prices."""
+
+    def perform(self, booking, request, data):
+        serializer = CrossTypeRoomChangeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        payload = serializer.validated_data
+        assignment = booking.room_assignments.select_related("room", "room__room_type").filter(
+            pk=payload["assignment_id"]
+        ).first()
+        if assignment is None:
+            raise NotFound("Room assignment not found on this booking.")
+        room = Room.objects.select_related("room_type").filter(pk=payload["room_id"]).first()
+        if room is None:
+            raise NotFound("Room not found.")
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+        from .services import room_pricing_service
+        try:
+            result = room_pricing_service.apply_cross_type_room_change(
+                booking=booking,
+                assignment=assignment,
+                new_room=room,
+                staff_user=request.user,
+                reason=payload.get("reason", ""),
+                request=request,
+                idempotency_key=payload.get("idempotency_key") or None,
+            )
+        except DjangoValidationError as exc:
+            # Service-layer idempotency/validation failures are client errors,
+            # never a 500.  Preserve field-shaped messages where present.
+            detail = getattr(exc, "message_dict", None) or getattr(exc, "messages", None) or str(exc)
+            raise DRFValidationError(detail)
+        change = result["change"]
+        return success_response(
+            {
+                "assignment_id": change.booking_room_id,
+                "room_number": change.to_room.room_number,
+                "room_type": change.to_room_type.name,
+                "change_reference": change.reference,
+                "idempotent": result["idempotent"],
+                "preview": result["preview"],
+                "nights": result.get("nights", []),
+            },
+            message=(
+                "Room type changed and the remaining nights were repriced."
+                if not result["idempotent"] else "This room-type change was already recorded."
+            ),
+        )
+
+
+@extend_schema(tags=["Admin · Bookings"], summary="List cross-type room options for an assignment")
+class AdminBookingCrossTypeOptionsView(APIView):
+    permission_classes = [BookingManageAccess]
+
+    def get(self, request, lookup, assignment_id):
+        booking = _get_admin_booking(lookup)
+        assignment = booking.room_assignments.select_related("room", "room__room_type").filter(
+            pk=assignment_id
+        ).first()
+        if assignment is None:
+            raise NotFound("Room assignment not found on this booking.")
+        from .services import room_pricing_service
+        return success_response({
+            "rooms": room_pricing_service.cross_type_room_options(booking, assignment),
+            "check_in": assignment.check_in,
+            "check_out": assignment.check_out,
+            "current_room_type": assignment.room.room_type.name,
+            "current_room_type_id": assignment.room.room_type_id,
+            "booking_room_type": booking.room_type.name,
+        })
 
 
 @extend_schema(tags=["Admin · Bookings"], summary="Assign/change a physical room")
