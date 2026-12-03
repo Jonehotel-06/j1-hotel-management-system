@@ -1,7 +1,8 @@
 """Facial verification for staff attendance: enrollment, clock gate, outcomes, retention.
 
-Scope: descriptor matching against an approved enrollment. No liveness claim is
-made or tested here. Descriptors are synthetic numeric vectors, not face images.
+Scope: descriptor matching against an approved enrollment plus the server-side
+one-time liveness challenge. Descriptors and landmark sequences are synthetic
+numeric fixtures, not camera images or a claim of physical-camera testing.
 """
 from datetime import timedelta
 from unittest import mock
@@ -15,7 +16,9 @@ from django.utils import timezone
 from apps.accounts.desktop_policy import issue_desktop_key
 from apps.accounts.models import User, Workstation
 from apps.audit.models import AuditLog
-from apps.staff_operations.face_models import FaceTemplate, FaceVerificationAttempt
+from apps.staff_operations.face_models import (
+    FaceLivenessChallenge, FaceTemplate, FaceVerificationAttempt,
+)
 from apps.staff_operations.models import AttendanceRecord
 from apps.staff_operations.services import face_service
 
@@ -25,6 +28,8 @@ from .factories import make_staff
 CLOCK = "/api/admin/staff-operations/attendance/clock/"
 ENROLL = "/api/admin/staff-operations/face/enrollment/"
 QUEUE = "/api/admin/staff-operations/face/enrollments/"
+CHALLENGE = "/api/admin/staff-operations/face/liveness/challenge/"
+METHOD = "/api/admin/staff-operations/biometrics/method/"
 
 ENROLLED = [0.1] * 128
 SAME_FACE = [0.1 + 0.001] * 128          # distance ~0.011
@@ -33,6 +38,41 @@ OTHER_FACE = [0.9] * 128                 # distance ~9.05
 
 def _action(template_id, action):
     return f"/api/admin/staff-operations/face/enrollments/{template_id}/{action}/"
+
+
+def _liveness_payload(client, *, purpose, action, descriptor, challenge_type=None):
+    """Answer a real server challenge with a valid temporal descriptor sequence.
+
+    These are numeric descriptor/landmark fixtures, not a claimed camera test.
+    They exercise the same server nonce, gesture, timing, continuity and replay
+    checks the browser must satisfy.
+    """
+    body = {"purpose": purpose, "action": action}
+    response = client.post(CHALLENGE, body, format="json")
+    assert response.status_code == 200, response.content
+    challenge = response.data["data"]
+    kind = challenge_type or challenge["challenge"]
+    eyes = [0.30, 0.30, 0.10, 0.12, 0.30, 0.30]
+    yaws = [0.0, 0.02, 0.08, 0.20, 0.26, 0.22]
+    pitches = [0.80, 0.80, 0.75, 0.64, 0.66, 0.78]
+    sequence = []
+    for index in range(6):
+        values = [float(value) + (index * 0.00001) for value in descriptor]
+        sequence.append({
+            "t": index * 130,
+            "eye_aspect": eyes[index] if kind == "BLINK" else 0.30,
+            "yaw": yaws[index] if kind == "TURN" else 0.0,
+            "pitch": pitches[index] if kind == "NOD" else 0.80,
+            "movement": 0.01,
+            "descriptor": values,
+        })
+    return {
+        "challenge_id": challenge["challenge_id"],
+        "nonce": challenge["nonce"],
+        "duration_ms": 650,
+        "final_descriptor": [float(value) + 0.00005 for value in descriptor],
+        "sequence": sequence,
+    }
 
 
 class FaceEnrollmentWorkflowTests(BaseAPITestCase):
@@ -58,7 +98,9 @@ class FaceEnrollmentWorkflowTests(BaseAPITestCase):
         response = self.client.post(ENROLL, {"descriptor": ENROLLED}, format="json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["data"]["status"], "PENDING")
-        self.assertNotIn("0.1", response.content.decode())
+        # No biometric vector (or any numeric template) may be serialized.
+        self.assertNotIn("descriptor", response.content.decode())
+        self.assertNotIn("browser_descriptor", response.content.decode())
         status_response = self.client.get(ENROLL)
         self.assertFalse(status_response.data["data"]["enrolled"])
 
@@ -315,6 +357,7 @@ class FaceAttendanceSettingsAndSupervisedEnrollmentTests(BaseAPITestCase):
         self.assertEqual(revoke_res.status_code, 200, revoke_res.content)
         self.assertEqual(FaceTemplate.objects.get(pk=tpl_id).status, "REVOKED")
 
+    @override_settings(FACE_PAD_REQUIRED=False)
     def test_enable_face_in_attendance_settings_allows_mobile_self_clock_with_valid_face_probe(self):
         from apps.staff_operations.attendance_settings_models import AttendanceSettings
 
@@ -331,21 +374,326 @@ class FaceAttendanceSettingsAndSupervisedEnrollmentTests(BaseAPITestCase):
             decided_at=timezone.now(),
         )
 
-        # Mobile worker without any workstation header can clock in using a matching face_probe
+        # Mobile worker without any workstation header can clock in using a
+        # matching face probe and a genuine server-verified motion challenge.
         self.auth(self.worker)
         bad_probe = self.client.post(
             CLOCK,
-            {"action": "CLOCK_IN", "face_probe": OTHER_FACE, "idempotency_key": "mob-face-bad"},
+            {
+                "action": "CLOCK_IN",
+                "face_probe": OTHER_FACE,
+                "face_liveness": _liveness_payload(
+                    self.client, purpose="CLOCK", action="CLOCK_IN", descriptor=OTHER_FACE
+                ),
+                "idempotency_key": "mob-face-bad",
+            },
             format="json",
         )
         self.assertEqual(bad_probe.status_code, 422)
+        self.assertFalse(AttendanceRecord.objects.filter(staff=self.worker).exists())
 
+        ok_liveness = _liveness_payload(
+            self.client, purpose="CLOCK", action="CLOCK_IN", descriptor=SAME_FACE
+        )
         ok_probe = self.client.post(
             CLOCK,
-            {"action": "CLOCK_IN", "face_probe": SAME_FACE, "idempotency_key": "mob-face-ok"},
+            {
+                "action": "CLOCK_IN",
+                "face_probe": SAME_FACE,
+                "face_liveness": ok_liveness,
+                "idempotency_key": "mob-face-ok",
+            },
             format="json",
         )
         self.assertEqual(ok_probe.status_code, 201, ok_probe.content)
         rec = AttendanceRecord.objects.get(staff=self.worker)
         self.assertEqual(rec.verification_method, "FACE")
+        attempt = FaceVerificationAttempt.objects.get(staff=self.worker, outcome="VERIFIED")
+        self.assertTrue(attempt.liveness_verified)
+        self.assertEqual(attempt.liveness_method, "CHALLENGE")
 
+        # Replaying the same one-time challenge with a new idempotency key is
+        # refused and cannot create a second attendance record.
+        replay = self.client.post(
+            CLOCK,
+            {
+                "action": "CLOCK_OUT",
+                "face_probe": SAME_FACE,
+                "face_liveness": ok_liveness,
+                "idempotency_key": "mob-face-replay",
+            },
+            format="json",
+        )
+        self.assertEqual(replay.status_code, 422)
+        self.assertEqual(AttendanceRecord.objects.filter(staff=self.worker).count(), 1)
+
+
+class BiometricMethodPreferenceTests(BaseAPITestCase):
+    """The method selector is a per-account preference with admin-only availability."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.staff_operations.attendance_settings_models import AttendanceSettings
+        self.worker = make_staff("method-worker@staff.dev", role=User.Role.HOUSEKEEPING)
+        self.manager = make_staff("method-manager@staff.dev", role=User.Role.MANAGER)
+        self.admin = make_staff("method-admin@staff.dev", role=User.Role.ADMIN)
+        settings_obj = AttendanceSettings.get_settings()
+        settings_obj.enable_fingerprint = True
+        settings_obj.enable_face = True
+        settings_obj.save(update_fields=["enable_fingerprint", "enable_face", "updated_at"])
+
+    def test_choice_is_saved_on_the_account_and_restored_after_reauth(self):
+        self.auth(self.worker)
+        initial = self.client.get(METHOD)
+        self.assertEqual(initial.status_code, 200, initial.content)
+        self.assertEqual(initial.data["data"]["selected_method"], "FINGERPRINT")
+        self.assertEqual(
+            {row["code"] for row in initial.data["data"]["methods"]},
+            {"FINGERPRINT", "FACE"},
+        )
+        saved = self.client.patch(METHOD, {"method": "FACE"}, format="json")
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.assertEqual(saved.data["data"]["selected_method"], "FACE")
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action="BIOMETRIC_METHOD_SELECTED", metadata__method="FACE",
+            ).exists()
+        )
+        # A fresh authenticated session reads the account row, not a cookie or
+        # browser-local value.
+        self.auth(self.worker)
+        restored = self.client.get(METHOD)
+        self.assertEqual(restored.data["data"]["selected_method"], "FACE")
+
+    def test_disabled_method_and_cross_account_selection_are_refused(self):
+        from apps.staff_operations.attendance_settings_models import AttendanceSettings
+        settings_obj = AttendanceSettings.get_settings()
+        settings_obj.enable_face = False
+        settings_obj.save(update_fields=["enable_face", "updated_at"])
+        self.auth(self.worker)
+        disabled = self.client.patch(METHOD, {"method": "FACE"}, format="json")
+        self.assertEqual(disabled.status_code, 400)
+        other = self.client.get(METHOD, {"staff_id": self.admin.pk})
+        self.assertEqual(other.status_code, 403)
+        # The same action is available to an attendance manager and is still
+        # constrained by the target account's enabled methods.
+        self.auth(self.manager)
+        managed = self.client.patch(
+            METHOD, {"staff_id": self.worker.pk, "method": "FINGERPRINT"}, format="json",
+        )
+        self.assertEqual(managed.status_code, 200, managed.content)
+
+    def test_only_admin_can_change_method_availability(self):
+        self.auth(self.manager)
+        denied = self.client.patch(
+            "/api/admin/staff-operations/attendance-settings/",
+            {"enable_face": False}, format="json",
+        )
+        self.assertEqual(denied.status_code, 403)
+        self.auth(self.worker)
+        denied_worker = self.client.patch(
+            "/api/admin/staff-operations/attendance-settings/",
+            {"enable_face": False}, format="json",
+        )
+        self.assertEqual(denied_worker.status_code, 403)
+        self.auth(self.admin)
+        allowed = self.client.patch(
+            "/api/admin/staff-operations/attendance-settings/",
+            {"enable_face": False}, format="json",
+        )
+        self.assertEqual(allowed.status_code, 200, allowed.content)
+
+
+# These tests exercise the synthetic temporal gesture protocol. Real image
+# presentation-attack detection is covered separately against the bundled
+# YuNet/MiniFASNetV2/SFace models; a synthetic landmark sequence is not a
+# camera image and therefore cannot satisfy the PAD pipeline.
+@override_settings(FACE_PAD_REQUIRED=False)
+class FacialLivenessSecurityTests(BaseAPITestCase):
+    """Nonce, session, gesture, expiry and replay checks are server-side."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.staff_operations.attendance_settings_models import AttendanceSettings
+        self.worker = make_staff("live-worker@staff.dev", role=User.Role.HOUSEKEEPING)
+        self.other = make_staff("live-other@staff.dev", role=User.Role.HOUSEKEEPING)
+        self.manager = make_staff("live-manager@staff.dev", role=User.Role.MANAGER)
+        self.workstation = Workstation.objects.create(
+            name="Liveness Desk", department=Workstation.Department.FRONT_DESK,
+        )
+        self.desk_key = issue_desktop_key(self.workstation)
+        self.workstation.save()
+        settings_obj = AttendanceSettings.get_settings()
+        settings_obj.enable_face = True
+        settings_obj.save(update_fields=["enable_face", "updated_at"])
+        self.template = FaceTemplate.objects.create(
+            staff=self.worker, status=FaceTemplate.Status.PENDING, descriptor=ENROLLED,
+        )
+        face_service.approve_enrollment(template=self.template, approver=self.manager)
+
+    def _payload(self, descriptor=SAME_FACE, action="CLOCK_IN", challenge_type=None):
+        self.auth(self.worker)
+        return _liveness_payload(
+            self.client, purpose="CLOCK", action=action,
+            descriptor=descriptor, challenge_type=challenge_type,
+        )
+
+    def _clock(self, payload, *, key="live-clock", probe=SAME_FACE, action="CLOCK_IN"):
+        self.auth(self.worker)
+        body = {"action": action, "idempotency_key": key, "face_probe": probe}
+        if payload is not None:
+            body["face_liveness"] = payload
+        return self.client.post(
+            CLOCK, body, format="json", HTTP_X_JONE_DESKTOP_KEY=self.desk_key,
+        )
+
+    def test_tampered_nonce_is_refused_without_attendance(self):
+        payload = self._payload()
+        payload["nonce"] = "0" * 64
+        response = self._clock(payload)
+        self.assertEqual(response.status_code, 422)
+        self.assertFalse(AttendanceRecord.objects.filter(staff=self.worker).exists())
+
+    def test_challenge_cannot_be_used_by_another_account(self):
+        payload = self._payload()
+        self.auth(self.other)
+        response = self.client.post(
+            CLOCK,
+            {"action": "CLOCK_IN", "idempotency_key": "other-live",
+             "face_probe": SAME_FACE, "face_liveness": payload},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertFalse(AttendanceRecord.objects.filter(staff=self.other).exists())
+
+    def test_expired_challenge_is_refused(self):
+        payload = self._payload()
+        FaceLivenessChallenge.objects.filter(pk=payload["challenge_id"]).update(
+            expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        response = self._clock(payload)
+        self.assertEqual(response.status_code, 422)
+        self.assertFalse(AttendanceRecord.objects.filter(staff=self.worker).exists())
+
+    def test_liveness_face_must_be_the_face_submitted_for_matching(self):
+        # Complete a genuine challenge with one face, then submit a different
+        # descriptor as the attendance probe. The server must not accept the
+        # challenge as proof for that other descriptor.
+        payload = self._payload(descriptor=OTHER_FACE)
+        response = self._clock(payload, probe=SAME_FACE, key="live-identity-swap")
+        self.assertEqual(response.status_code, 422)
+        self.assertFalse(AttendanceRecord.objects.filter(staff=self.worker).exists())
+
+    def test_failed_gesture_leaves_no_attendance_and_a_new_challenge_can_retry(self):
+        payload = self._payload()
+        for frame in payload["sequence"]:
+            frame["eye_aspect"] = 0.30  # no blink/turn/nod motion
+            frame["yaw"] = 0.0
+            frame["pitch"] = 0.80
+        failed = self._clock(payload, key="live-bad-gesture")
+        self.assertEqual(failed.status_code, 422)
+        self.assertFalse(AttendanceRecord.objects.filter(staff=self.worker).exists())
+        retry = self._clock(self._payload(), key="live-retry")
+        self.assertEqual(retry.status_code, 201, retry.content)
+        self.assertEqual(AttendanceRecord.objects.filter(staff=self.worker).count(), 1)
+
+
+@override_settings(FACE_PAD_REQUIRED=False)
+class FaceEnrollmentConflictTests(BaseAPITestCase):
+    """One human face cannot be enrolled against two staff accounts."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.staff_operations.attendance_settings_models import AttendanceSettings
+        self.worker = make_staff("dup-worker@staff.dev", role=User.Role.HOUSEKEEPING)
+        self.other = make_staff("dup-other@staff.dev", role=User.Role.HOUSEKEEPING)
+        self.manager = make_staff("dup-manager@staff.dev", role=User.Role.MANAGER)
+        settings_obj = AttendanceSettings.get_settings()
+        settings_obj.enable_face = True
+        settings_obj.save(update_fields=["enable_face", "updated_at"])
+
+    def _enroll(self, user, descriptor=ENROLLED):
+        self.auth(user)
+        liveness = _liveness_payload(
+            self.client, purpose="ENROLL", action="", descriptor=descriptor,
+        )
+        return self.client.post(
+            ENROLL,
+            {"descriptor": descriptor, "face_liveness": liveness},
+            format="json",
+        )
+
+    def _approve(self, template_id):
+        self.auth(self.manager)
+        return self.client.post(_action(template_id, "approve"), {}, format="json")
+
+    def test_duplicate_active_face_is_refused_for_another_account(self):
+        first = self._enroll(self.worker)
+        self.assertEqual(first.status_code, 201, first.content)
+        self.assertEqual(self._approve(first.data["data"]["id"]).status_code, 200)
+        duplicate = self._enroll(self.other)
+        self.assertEqual(duplicate.status_code, 400, duplicate.content)
+        self.assertIn("already enrolled", duplicate.content.decode())
+        self.assertFalse(FaceTemplate.objects.filter(staff=self.other).exists())
+        self.assertTrue(AuditLog.objects.filter(action="FACE_ENROLLMENT_CONFLICT").exists())
+
+    def test_enrollment_liveness_must_match_the_submitted_descriptor(self):
+        self.auth(self.worker)
+        liveness = _liveness_payload(
+            self.client, purpose="ENROLL", action="", descriptor=OTHER_FACE,
+        )
+        response = self.client.post(
+            ENROLL,
+            {"descriptor": ENROLLED, "face_liveness": liveness},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 422, response.content)
+        self.assertFalse(FaceTemplate.objects.filter(staff=self.worker).exists())
+
+    def test_same_account_can_replace_its_own_enrollment(self):
+        first = self._enroll(self.worker)
+        self._approve(first.data["data"]["id"])
+        replacement = self._enroll(self.worker, descriptor=SAME_FACE)
+        self.assertEqual(replacement.status_code, 201, replacement.content)
+        self.assertEqual(self._approve(replacement.data["data"]["id"]).status_code, 200)
+        old = FaceTemplate.objects.get(pk=first.data["data"]["id"])
+        self.assertEqual((old.status, old.descriptor), (FaceTemplate.Status.REVOKED, []))
+        self.assertTrue(
+            FaceTemplate.objects.filter(
+                staff=self.worker, status=FaceTemplate.Status.ACTIVE,
+            ).exists()
+        )
+
+    def test_approval_rechecks_conflict_for_preexisting_pending_rows(self):
+        # Simulate two captures taken while neither account had an active
+        # template, then approve them in sequence. The second approval must
+        # still refuse instead of activating the same face twice.
+        first = FaceTemplate.objects.create(
+            staff=self.worker, status=FaceTemplate.Status.PENDING, descriptor=ENROLLED,
+        )
+        second = FaceTemplate.objects.create(
+            staff=self.other, status=FaceTemplate.Status.PENDING, descriptor=ENROLLED,
+        )
+        self.assertEqual(self._approve(first.pk).status_code, 200)
+        refused = self._approve(second.pk)
+        self.assertEqual(refused.status_code, 400, refused.content)
+        second.refresh_from_db()
+        self.assertEqual(second.status, FaceTemplate.Status.PENDING)
+        self.assertFalse(
+            FaceTemplate.objects.filter(
+                staff=self.other, status=FaceTemplate.Status.ACTIVE,
+            ).exists()
+        )
+
+    def test_authorized_manager_can_revoke_for_replacement(self):
+        first = self._enroll(self.worker)
+        self._approve(first.data["data"]["id"])
+        self.auth(self.manager)
+        revoked = self.client.post(
+            "/api/admin/staff-operations/face/staff/%s/" % self.worker.pk,
+            {"action": "revoke", "note": "Replacing enrollment after review"},
+            format="json",
+        )
+        self.assertEqual(revoked.status_code, 200, revoked.content)
+        enrolled = self._enroll(self.other)
+        self.assertEqual(enrolled.status_code, 201, enrolled.content)

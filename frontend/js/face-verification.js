@@ -5,7 +5,9 @@
 
    Security & Anti-Spoof Guarantees:
    1. Real camera stream via navigator.mediaDevices.getUserMedia({ video: ... })
-      with complete track teardown on finish, cancel, modal close, or unload.
+      with complete track teardown on finish, cancel, modal close, mode switch,
+      or unload. The camera is never requested until the user chooses a face
+      action, and leaving facial mode stops every tracked MediaStreamTrack.
    2. Strict single-face validation:
       - Rejects 0 faces ("NO_FACE") and >1 faces ("MULTIPLE_FACES").
       - Requires detector score >= 0.72 ("LOW_CONFIDENCE").
@@ -35,6 +37,10 @@
   var MAX_CENTER_OFFSET_Y = 0.32;
   var MAX_FRAME_DESCRIPTOR_DRIFT = 0.42;
   var REQUIRED_VALID_FRAMES = 4;
+  var LIVENESS_MIN_SEQUENCE = 4;
+  var LIVENESS_MAX_SEQUENCE = 24;
+  var LIVENESS_SAMPLE_INTERVAL_MS = 130;
+  var LIVENESS_MAX_CAPTURE_MS = 10000;
 
   var _loadPromise = null;
   var _modelsReady = false;
@@ -227,6 +233,30 @@
 
   /* ── Pure Geometry, Descriptor & Multi-Frame Liveness Validators ──────── */
 
+  function apiEndpoint(name, fallback) {
+    var endpoints = (window.APP_CONFIG && window.APP_CONFIG.API_ENDPOINTS) || {};
+    return endpoints[name] || fallback;
+  }
+
+  async function requestLivenessChallenge(purpose, action, staffId) {
+    var payload = { purpose: purpose, action: action || "" };
+    if (staffId) payload.staff_id = staffId;
+    var headers = window.Auth && typeof window.Auth.desktopHeaders === "function"
+      ? window.Auth.desktopHeaders()
+      : {};
+    var opts = Object.keys(headers).length ? { headers: headers } : {};
+    var response = await window.API.post(
+      apiEndpoint("faceLivenessChallenge", "/api/admin/staff-operations/face/liveness/challenge/"),
+      payload,
+      opts
+    );
+    var challenge = (response && response.data) || response;
+    if (!challenge || !challenge.challenge_id || !challenge.nonce || !challenge.challenge) {
+      throw new Error("The secure facial challenge could not be started. Please retry.");
+    }
+    return challenge;
+  }
+
   function meanPoint(points) {
     if (!Array.isArray(points) || !points.length) return null;
     var sx = 0;
@@ -247,6 +277,18 @@
     if (typeof landmarks.getPositions === "function") return landmarks.getPositions();
     if (Array.isArray(landmarks._positions)) return landmarks._positions;
     return null;
+  }
+
+  function distanceBetween(a, b) {
+    if (!a || !b) return 0;
+    return Math.hypot(Number(a.x) - Number(b.x), Number(a.y) - Number(b.y));
+  }
+
+  function eyeAspectRatio(eye) {
+    if (!Array.isArray(eye) || eye.length < 6) return 0;
+    var vertical = distanceBetween(eye[1], eye[5]) + distanceBetween(eye[2], eye[4]);
+    var horizontal = 2 * distanceBetween(eye[0], eye[3]);
+    return horizontal > 0 ? vertical / horizontal : 0;
   }
 
   function validateLandmarksGeometry(landmarks, box) {
@@ -362,12 +404,25 @@
       };
     }
 
+    var leftEyeAspect = eyeAspectRatio(pts.slice(36, 42));
+    var rightEyeAspect = eyeAspectRatio(pts.slice(42, 48));
+    var eyeAspect = (leftEyeAspect + rightEyeAspect) / 2;
+    // Normalised, image-space head pose. These are deliberately derived from
+    // the same 68 landmarks as the geometry check — the server re-validates
+    // their temporal geometry rather than trusting a client "live" flag.
+    var yaw = (noseTip.x - eyeMidX) / interocular;
+    var pitch = (noseTip.y - eyeMidY) / interocular;
+
     return {
       ok: true,
       metrics: {
         interocularRatio: interocularRatio,
+        interocularPx: interocular,
         eyeTiltDeg: eyeTiltDeg,
         eyeToMouthRatio: eyeToMouthRatio,
+        eyeAspect: eyeAspect,
+        yaw: yaw,
+        pitch: pitch,
         noseCenter: noseTip,
         eyeCenter: { x: eyeMidX, y: eyeMidY },
         mouthCenter: mouth,
@@ -604,6 +659,143 @@
     };
   }
 
+  /* ── Server-Challenge Liveness Capture ─────────────────────────────────
+     The browser measures the gesture; the server independently checks the
+     one-time nonce, session binding, timing, frame order, challenge geometry,
+     descriptor continuity and single use. A captured descriptor is then still
+     matched against the enrolled template by the normal attendance gate, so a
+     successful challenge is never, by itself, proof of identity.
+  ─────────────────────────────────────────────────────────────────────────── */
+
+  function clampNumber(value, min, max) {
+    var number = Number(value);
+    if (!Number.isFinite(number)) return min;
+    return Math.min(max, Math.max(min, number));
+  }
+
+  function sampleChallengeMetrics(sample, previous) {
+    var metrics = (sample && sample.landmarks) || {};
+    var movement = 0;
+    if (previous && previous.landmarks && metrics.noseCenter && previous.landmarks.noseCenter) {
+      var scale = Number(metrics.interocularPx) || Number(previous.landmarks.interocularPx) || 1;
+      movement = Math.hypot(
+        metrics.noseCenter.x - previous.landmarks.noseCenter.x,
+        metrics.noseCenter.y - previous.landmarks.noseCenter.y
+      ) / scale;
+    }
+    return {
+      t: 0,
+      eye_aspect: clampNumber(metrics.eyeAspect, 0.05, 0.7),
+      yaw: clampNumber(metrics.yaw, -1.5, 1.5),
+      pitch: clampNumber(metrics.pitch, -1.5, 1.5),
+      movement: clampNumber(movement, 0, 1),
+      descriptor: sample.descriptor,
+    };
+  }
+
+  function challengeGestureSatisfied(samples, challenge) {
+    if (!Array.isArray(samples) || samples.length < LIVENESS_MIN_SEQUENCE) return false;
+    if (samples[samples.length - 1].t - samples[0].t < 450) return false;
+    if (challenge === "BLINK") {
+      var eyes = samples.map(function (s) { return s.eye_aspect; });
+      var baseline = Math.max.apply(null, eyes);
+      var dip = baseline - Math.min.apply(null, eyes);
+      return baseline > 0 && dip >= Math.max(0.025, baseline * 0.20);
+    }
+    if (challenge === "TURN") {
+      var yaws = samples.map(function (s) { return s.yaw; });
+      return Math.max.apply(null, yaws) - Math.min.apply(null, yaws) >= 0.16;
+    }
+    if (challenge === "NOD") {
+      var pitches = samples.map(function (s) { return s.pitch; });
+      return Math.max.apply(null, pitches) - Math.min.apply(null, pitches) >= 0.13;
+    }
+    return false;
+  }
+
+  function selectLivenessFrames(samples, challenge) {
+    if (!Array.isArray(samples) || samples.length <= LIVENESS_MAX_SEQUENCE) {
+      return (samples || []).slice();
+    }
+    var indices = new Set([0, samples.length - 1]);
+    var metric = challenge === "BLINK" ? "eye_aspect" : (challenge === "TURN" ? "yaw" : "pitch");
+    var minIndex = 0;
+    var maxIndex = 0;
+    for (var i = 1; i < samples.length; i++) {
+      if (samples[i][metric] < samples[minIndex][metric]) minIndex = i;
+      if (samples[i][metric] > samples[maxIndex][metric]) maxIndex = i;
+    }
+    indices.add(minIndex);
+    indices.add(maxIndex);
+    for (var slot = 0; indices.size < LIVENESS_MAX_SEQUENCE && slot < LIVENESS_MAX_SEQUENCE * 2; slot++) {
+      indices.add(Math.round((slot * (samples.length - 1)) / (LIVENESS_MAX_SEQUENCE - 1)));
+    }
+    return Array.from(indices)
+      .filter(function (index) { return index >= 0 && index < samples.length; })
+      .sort(function (a, b) { return a - b; })
+      .slice(0, LIVENESS_MAX_SEQUENCE)
+      .map(function (index) { return samples[index]; });
+  }
+
+  /* Capture a small number of JPEG frames for the server's presentation-attack
+     detector. They live only in this request's memory/network payload; the
+     server never writes them to disk or the database. */
+  async function capturePadFrames(videoEl, count, startedAt) {
+    var wanted = Math.max(3, Math.min(8, Number(count) || 3));
+    var frames = [];
+    var canvas = document.createElement("canvas");
+    var width = videoEl.videoWidth || 640;
+    var height = videoEl.videoHeight || 480;
+    if (width > 640) {
+      height = Math.round((height * 640) / width);
+      width = 640;
+    }
+    canvas.width = width;
+    canvas.height = height;
+    var context = canvas.getContext("2d", { alpha: false });
+    if (!context) throw new Error("Secure camera capture is not supported in this browser.");
+    for (var i = 0; i < wanted; i += 1) {
+      if (i > 0) {
+        await new Promise(function (resolve) { window.setTimeout(resolve, 180); });
+      }
+      context.drawImage(videoEl, 0, 0, width, height);
+      var image = canvas.toDataURL("image/jpeg", 0.82);
+      if (!image || image.length < 1000) {
+        throw new Error("The secure camera frame was empty. Check the camera and try again.");
+      }
+      frames.push({
+        t: Math.max(1, Math.round(performance.now() - startedAt)),
+        image: image,
+      });
+    }
+    return frames;
+  }
+
+  function livenessPayload(challenge, frames, padFrames)
+    {
+    var selected = selectLivenessFrames(frames, challenge.challenge);
+    var finalDescriptor = averageDescriptors(selected.slice(-Math.min(5, selected.length)).map(function (frame) {
+      return frame.descriptor;
+    }));
+    return {
+      challenge_id: challenge.challenge_id,
+      nonce: challenge.nonce,
+      final_descriptor: finalDescriptor,
+      duration_ms: Math.max(1, Math.round(selected[selected.length - 1].t - selected[0].t)),
+      sequence: selected.map(function (frame) {
+        return {
+          t: Math.round(frame.t),
+          eye_aspect: frame.eye_aspect,
+          yaw: frame.yaw,
+          pitch: frame.pitch,
+          movement: frame.movement,
+          descriptor: frame.descriptor,
+        };
+      }),
+      pad_frames: Array.isArray(padFrames) ? padFrames : [],
+    };
+  }
+
   /* ── Interactive Camera Capture Modal ─────────────────────────────────── */
 
   function openCaptureModal(options) {
@@ -611,6 +803,9 @@
     var title = opts.title || "Facial Verification";
     var subtitle = opts.subtitle || "Position your face inside the oval guide and look directly at the camera.";
     var actionLabel = opts.actionLabel || "Verify Face";
+    var livenessPurpose = opts.livenessPurpose || "";
+    var livenessAction = opts.livenessAction || "";
+    var livenessStaffId = opts.staffId || null;
 
     return new Promise(function (resolve) {
       var settled = false;
@@ -618,6 +813,7 @@
       var scanTimer = null;
       var scanning = false;
       var validSamples = [];
+      var currentChallenge = null;
 
       function finish(result) {
         if (settled) return;
@@ -638,6 +834,7 @@
       container.className = "jone-face-modal";
       container.innerHTML =
         '<p class="caption muted" style="margin:0 0 0.75rem;">' + esc(subtitle) + "</p>" +
+        '<p data-face-challenge hidden style="margin:0 0 0.75rem;padding:0.65rem 0.75rem;border-radius:8px;background:var(--color-surface-alt,#edf2f7);font-weight:600;"></p>' +
         '<div style="position:relative;width:100%;max-width:420px;margin:0 auto;border-radius:12px;overflow:hidden;background:#111;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;">' +
           '<video data-face-video playsinline autoplay muted style="width:100%;height:100%;object-fit:cover;transform:scaleX(-1);"></video>' +
           '<div data-face-guide style="position:absolute;inset:12% 22%;border:2px dashed rgba(255,255,255,0.75);border-radius:50%;pointer-events:none;box-shadow:0 0 0 9999px rgba(0,0,0,0.32);transition:border-color 0.2s ease;"></div>' +
@@ -676,6 +873,13 @@
       var guideEl = container.querySelector("[data-face-guide]");
       var progressEl = container.querySelector("[data-face-progress]");
       var statusEl = container.querySelector("[data-face-status]");
+      var challengeEl = container.querySelector("[data-face-challenge]");
+
+      function showChallengeInstruction(text) {
+        if (!challengeEl) return;
+        challengeEl.textContent = text || "";
+        challengeEl.hidden = !text;
+      }
 
       function setStatus(text, tone) {
         if (!statusEl) return;
@@ -746,7 +950,12 @@
 
         if (settled) return;
         startBtn.disabled = false;
-        setStatus("Camera ready. Center your face inside the oval and press \"" + actionLabel + "\".", "info");
+        setStatus(
+          livenessPurpose
+            ? "Camera ready. Press \"" + actionLabel + "\" and follow the liveness instruction."
+            : "Camera ready. Center your face inside the oval and press \"" + actionLabel + "\".",
+          "info"
+        );
       }
 
       async function runScanLoop() {
@@ -830,13 +1039,173 @@
         startBtn.disabled = false;
       }
 
+      async function runLivenessScanLoop() {
+        if (scanning || settled) return;
+        scanning = true;
+        startBtn.disabled = true;
+        retryBtn.hidden = true;
+        validSamples = [];
+        updateProgress(0);
+        showChallengeInstruction("");
+        setStatus("Starting a secure, one-time facial challenge…", "info");
+
+        var challenge;
+        try {
+          challenge = await requestLivenessChallenge(livenessPurpose, livenessAction, livenessStaffId);
+          currentChallenge = challenge;
+        } catch (challengeError) {
+          setStatus(
+            (challengeError && challengeError.message) || "Could not start the secure facial challenge.",
+            "error"
+          );
+          scanning = false;
+          startBtn.disabled = false;
+          retryBtn.hidden = false;
+          return;
+        }
+        if (settled) return;
+        showChallengeInstruction(challenge.instructions || "Follow the on-screen instruction.");
+        setStatus("Follow the instruction above. Keep your face inside the oval.", "info");
+
+        var rawFrames = [];
+        var startedAt = performance.now();
+        var lastError = "We could not verify the requested facial motion. Please try again.";
+        var minimumFrames = Number(challenge.min_frames) || LIVENESS_MIN_SEQUENCE;
+        var maximumFrames = Math.min(
+          Number(challenge.max_frames) || LIVENESS_MAX_SEQUENCE,
+          LIVENESS_MAX_SEQUENCE
+        );
+        var maximumDuration = Math.min(
+          Number(challenge.max_duration_ms) || LIVENESS_MAX_CAPTURE_MS,
+          LIVENESS_MAX_CAPTURE_MS
+        );
+
+        while (!settled && performance.now() - startedAt < maximumDuration) {
+          try {
+            var faceapi = window.faceapi;
+            var detectorOpts = new faceapi.TinyFaceDetectorOptions({
+              inputSize: 320,
+              scoreThreshold: 0.55,
+            });
+            var detections = await faceapi
+              .detectAllFaces(videoEl, detectorOpts)
+              .withFaceLandmarks()
+              .withFaceDescriptors();
+            var frameSize = {
+              width: videoEl.videoWidth || 640,
+              height: videoEl.videoHeight || 480,
+            };
+            var check = validateDetectionFrame(detections, frameSize);
+            if (check.ok) {
+              var previous = rawFrames.length ? rawFrames[rawFrames.length - 1] : null;
+              var metrics = sampleChallengeMetrics(check, previous);
+              metrics.t = performance.now() - startedAt;
+              rawFrames.push(metrics);
+              var gestureDone = challengeGestureSatisfied(rawFrames, challenge.challenge);
+              var progress = gestureDone
+                ? 100
+                : Math.min(85, Math.round((rawFrames.length / Math.max(minimumFrames, 8)) * 70));
+              if (progressEl) progressEl.style.width = progress + "%";
+              if (gestureDone && rawFrames.length >= minimumFrames) {
+                break;
+              }
+              setStatus(
+                gestureDone
+                  ? "Motion detected. Finishing secure capture…"
+                  : "Challenge in progress… follow the instruction and keep the camera steady.",
+                gestureDone ? "success" : "info"
+              );
+            } else {
+              // A face appearing/disappearing or a second person invalidates
+              // the contiguous sequence: never splice two captures together.
+              if (
+                check.reason === "NO_FACE" ||
+                check.reason === "MULTIPLE_FACES" ||
+                check.reason === "INVALID_GEOMETRY"
+              ) {
+                rawFrames = [];
+                updateProgress(0);
+              }
+              lastError = check.message;
+              setStatus(check.message, "error");
+            }
+          } catch (detErr) {
+            lastError = (detErr && detErr.message) || "Face analysis error.";
+            setStatus(lastError, "error");
+          }
+          if (!settled) {
+            await new Promise(function (resolve) {
+              scanTimer = setTimeout(resolve, LIVENESS_SAMPLE_INTERVAL_MS);
+            });
+          }
+        }
+
+        if (settled) return;
+        var selected = selectLivenessFrames(rawFrames, challenge.challenge);
+        if (
+          rawFrames.length >= minimumFrames &&
+          selected.length >= minimumFrames &&
+          selected.length <= maximumFrames &&
+          challengeGestureSatisfied(rawFrames, challenge.challenge)
+        ) {
+          var padFrames = [];
+          if (challenge.pad_required) {
+            try {
+              setStatus("Capturing secure anti-spoofing frames…", "info");
+              padFrames = await capturePadFrames(
+                videoEl,
+                Number(challenge.pad_min_frames) || 3,
+                startedAt
+              );
+            } catch (padError) {
+              setStatus(
+                (padError && padError.message) ||
+                  "The secure anti-spoofing capture failed. Check the camera and try again.",
+                "error"
+              );
+              scanning = false;
+              startBtn.disabled = false;
+              retryBtn.hidden = false;
+              return;
+            }
+          }
+          var payload = livenessPayload(challenge, rawFrames, padFrames);
+          setStatus("Secure facial capture complete. Verifying with the server…", "success");
+          scanning = false;
+          finish({
+            ok: true,
+            embedding: payload.final_descriptor,
+            liveness: payload,
+            frameCount: payload.sequence.length,
+          });
+          return;
+        }
+        setStatus(
+          rawFrames.length
+            ? "The requested motion was not clear enough. " + lastError
+            : lastError,
+          "error"
+        );
+        scanning = false;
+        startBtn.disabled = false;
+        retryBtn.hidden = false;
+      }
+
       startBtn.addEventListener("click", function () {
-        runScanLoop();
+        if (livenessPurpose) {
+          runLivenessScanLoop();
+        } else {
+          runScanLoop();
+        }
       });
       retryBtn.addEventListener("click", function () {
+        currentChallenge = null;
+        showChallengeInstruction("");
         bootCameraAndModels();
       });
       cancelBtn.addEventListener("click", function () {
+        currentChallenge = null;
+        showChallengeInstruction("");
         finish({ ok: false, cancelled: true });
       });
 
@@ -888,15 +1257,17 @@
   async function enrollSelf() {
     var capture = await openCaptureModal({
       title: "Enroll Your Face for Attendance",
-      subtitle: "Position your face in the oval guide. Your 128-D facial template will be submitted for supervisor approval.",
+      subtitle: "Position your face in the oval guide, then follow the liveness instruction. Your 128-D facial template will be submitted for supervisor approval.",
       actionLabel: "Capture & Submit Face",
+      livenessPurpose: "ENROLL",
     });
     if (!capture || !capture.ok) return null;
-    var ep = window.APP_CONFIG.API_ENDPOINTS.faceEnrollment;
+    var ep = apiEndpoint("faceEnrollment", "/api/admin/staff-operations/face/enrollment/");
     var deskHeaders = window.Auth && typeof window.Auth.desktopHeaders === "function" ? window.Auth.desktopHeaders() : {};
     var opts = Object.keys(deskHeaders).length ? { headers: deskHeaders } : {};
     var res = await window.API.post(ep, {
       descriptor: capture.embedding,
+      face_liveness: capture.liveness,
     }, opts);
     if (window.JONE && window.JONE.ui) {
       window.JONE.ui.toast((res && res.message) || "Facial enrollment submitted for approval.", "success");
@@ -907,14 +1278,17 @@
   async function enrollStaff(staffId) {
     var capture = await openCaptureModal({
       title: "Supervised Staff Face Enrollment",
-      subtitle: "Ask the staff member to look directly into the camera inside the oval guide.",
+      subtitle: "Ask the staff member to look directly into the camera and follow the liveness instruction.",
       actionLabel: "Capture Staff Face",
+      livenessPurpose: "ENROLL",
+      staffId: staffId,
     });
     if (!capture || !capture.ok) return null;
-    var ep = window.APP_CONFIG.API_ENDPOINTS.faceStaff + encodeURIComponent(staffId) + "/";
+    var ep = apiEndpoint("faceStaff", "/api/admin/staff-operations/face/staff/") + encodeURIComponent(staffId) + "/";
     var res = await window.API.post(ep, {
       action: "enroll",
       descriptor: capture.embedding,
+      face_liveness: capture.liveness,
     });
     if (window.JONE && window.JONE.ui) {
       window.JONE.ui.toast((res && res.message) || "Staff face enrollment submitted for approval.", "success");
@@ -934,14 +1308,299 @@
     return (res && res.data) || {};
   }
 
-  async function captureProbeForAttendance(actionLabel) {
+  async function captureProbeForAttendance(actionLabel, actionCode) {
+    var resolvedAction = String(
+      actionCode || actionLabel || ""
+    ).trim().toUpperCase().replace(/[\s-]+/g, "_");
+    if (["CLOCK_IN", "CLOCK_OUT", "BREAK_STARTED", "BREAK_ENDED"].indexOf(resolvedAction) === -1) {
+      resolvedAction = "CLOCK_IN";
+    }
     var capture = await openCaptureModal({
       title: "Facial Verification · " + (actionLabel || "Attendance"),
-      subtitle: "Look directly into the camera to verify your identity for attendance.",
+      subtitle: "Look directly into the camera, follow the liveness instruction, and keep still while your identity is verified.",
       actionLabel: "Verify & Record",
+      livenessPurpose: "CLOCK",
+      livenessAction: resolvedAction,
     });
     if (!capture || !capture.ok) return null;
-    return capture.embedding;
+    return {
+      embedding: capture.embedding,
+      liveness: capture.liveness,
+      frameCount: capture.frameCount,
+    };
+  }
+
+  /* ── Attendance Verification Method Selector ───────────────────────────
+     Shared between the staff Biometric tab and any other surface that needs
+     the staff member's persisted method. Selection is saved on the account;
+     availability remains an administrator-only setting on the server.
+  ─────────────────────────────────────────────────────────────────────────── */
+
+  var FINGERPRINT_ICON =
+    '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M12 11a2 2 0 0 1 2 2c0 3-.5 5.5-1.5 7.5"/><path d="M8.5 13a3.5 3.5 0 0 1 7 0c0 2.5-.4 4.7-1.2 6.7"/>' +
+      '<path d="M5 13a7 7 0 0 1 14 0c0 2-.2 3.8-.7 5.5"/><path d="M2.5 12.5a9.5 9.5 0 0 1 19 0c0 1.5-.1 3-.4 4.4"/>' +
+      '<path d="M12 7a5 5 0 0 0-5 5c0 1.8-.2 3.5-.6 5"/><path d="M16.5 20.5c-.4-1-.7-2-.9-3"/>' +
+    '</svg>';
+  var FACE_ICON =
+    '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>' +
+      '<path d="M8 10h.01"/><path d="M16 10h.01"/><path d="M9 15a3 3 0 0 0 6 0"/><path d="M12 7v4l-1 1"/>' +
+    '</svg>';
+
+  function mountMethodSelector(host, options) {
+    if (!host) return null;
+    var opts = options || {};
+    var targetStaffId = typeof opts.staffId === "function" ? opts.staffId() : opts.staffId;
+    var state = { data: null, saving: false, configuring: false, loadingSettings: false };
+
+    function refreshTargetStaffId() {
+      targetStaffId = typeof opts.staffId === "function" ? opts.staffId() : opts.staffId;
+      return targetStaffId;
+    }
+
+    function methodRequest(payload) {
+      var sid = refreshTargetStaffId();
+      var body = Object.assign({}, payload || {});
+      if (sid) body.staff_id = sid;
+      return body;
+    }
+
+    function methodRow(data, code) {
+      return (data.methods || []).filter(function (row) { return row.code === code; })[0] || null;
+    }
+
+    function notify(method, data) {
+      if (typeof opts.onChange === "function") {
+        opts.onChange(method, data);
+      }
+    }
+
+    async function refresh(notifyChange) {
+      try {
+        var sid = refreshTargetStaffId();
+        var response = await window.API.get(
+          apiEndpoint("biometricMethod", "/api/admin/staff-operations/biometrics/method/"),
+          sid ? { staff_id: sid } : undefined
+        );
+        state.data = (response && response.data) || {};
+        render();
+        if (notifyChange !== false) notify(state.data.selected_method, state.data);
+      } catch (error) {
+        host.innerHTML =
+          '<div class="card card-pad"><p class="caption" style="color:var(--color-danger,#c53030);margin:0;">' +
+          "Attendance verification methods could not be loaded: " +
+          esc((error && error.message) || "Check your connection") +
+          "</p></div>";
+      }
+    }
+
+    async function choose(method) {
+      if (state.saving) return;
+      var row = methodRow(state.data || {}, method);
+      if (!row) return;
+      if (!state.data || state.data.can_set_method === false) {
+        if (window.JONE && window.JONE.ui) {
+          window.JONE.ui.toast("You do not have permission to change this staff member's method.", "error");
+        }
+        return;
+      }
+      if (!row.enabled) {
+        if (window.JONE && window.JONE.ui) {
+          window.JONE.ui.toast("That method is disabled by an administrator.", "error");
+        }
+        return;
+      }
+      if (state.data && state.data.selected_method === method) return;
+      state.saving = true;
+      render();
+      try {
+        var response = await window.API.patch(
+          apiEndpoint("biometricMethod", "/api/admin/staff-operations/biometrics/method/"),
+          methodRequest({ method: method })
+        );
+        state.data = (response && response.data) || state.data;
+        notify(method, state.data);
+        if (window.JONE && window.JONE.ui) {
+          window.JONE.ui.toast(
+            method === "FACE" ? "Facial Verification selected." : "Fingerprint Scanner selected.",
+            "success"
+          );
+        }
+      } catch (error) {
+        if (window.JONE && window.JONE.ui) {
+          window.JONE.ui.toast(
+            (error && error.message) || "Could not save the verification method.",
+            "error"
+          );
+        }
+      } finally {
+        state.saving = false;
+        render();
+      }
+    }
+
+    async function loadSettingsForConfig() {
+      if (state.loadingSettings) return;
+      state.loadingSettings = true;
+      try {
+        var response = await window.API.get(
+          apiEndpoint("attendanceSettings", "/api/admin/staff-operations/attendance-settings/")
+        );
+        state.settings = (response && response.data) || {};
+      } catch (error) {
+        if (window.JONE && window.JONE.ui) {
+          window.JONE.ui.toast(
+            (error && error.message) || "Could not load attendance settings.",
+            "error"
+          );
+        }
+        state.settings = null;
+      } finally {
+        state.loadingSettings = false;
+        render();
+      }
+    }
+
+    async function saveAvailability() {
+      var settings = state.settings || {};
+      var fingerprint = !!(
+        host.querySelector('[data-method-enabled="FINGERPRINT"]') || {}
+      ).checked;
+      var face = !!(
+        host.querySelector('[data-method-enabled="FACE"]') || {}
+      ).checked;
+      if (!fingerprint && !face) {
+        if (window.JONE && window.JONE.ui) {
+          window.JONE.ui.toast("At least one attendance verification method must remain enabled.", "error");
+        }
+        return;
+      }
+      state.saving = true;
+      render();
+      try {
+        await window.API.patch(
+          apiEndpoint("attendanceSettings", "/api/admin/staff-operations/attendance-settings/"),
+          {
+            enable_fingerprint: fingerprint,
+            enable_face: face,
+          }
+        );
+        if (window.JONE && window.JONE.ui) {
+          window.JONE.ui.toast("Attendance method availability saved.", "success");
+        }
+        state.settings = null;
+        state.configuring = false;
+        await refresh(false);
+      } catch (error) {
+        if (window.JONE && window.JONE.ui) {
+          window.JONE.ui.toast(
+            (error && error.message) || "Could not save attendance settings.",
+            "error"
+          );
+        }
+      } finally {
+        state.saving = false;
+        render();
+      }
+    }
+
+    function cardHtml(row, selected) {
+      var icon = row.code === "FACE" ? FACE_ICON : FINGERPRINT_ICON;
+      var active = selected === row.code;
+      var enabled = !!row.enabled && (state.data || {}).can_set_method !== false;
+      var status = !enabled
+        ? '<span class="badge">DISABLED BY ADMINISTRATOR</span>'
+        : active
+          ? '<span class="badge" style="background:#c6f6d5;color:#22543d;">SELECTED</span>'
+          : '<span class="badge">AVAILABLE</span>';
+      var extra = "";
+      if (row.code === "FACE" && enabled) {
+        extra = row.enrolled
+          ? '<span class="caption" style="color:var(--color-success,#2f855a);">Face enrolled &amp; approved</span>'
+          : '<span class="caption" style="color:var(--color-warning,#b7791f);">Enrollment required before facial clock-in</span>';
+      }
+      return (
+        '<button type="button" role="radio" aria-checked="' + (active ? "true" : "false") + '" ' +
+          'data-method-select="' + esc(row.code) + '" ' + (enabled ? "" : "disabled") + " " +
+          'style="text-align:left;display:flex;gap:0.8rem;align-items:flex-start;width:100%;padding:0.9rem;border-radius:10px;border:2px solid ' +
+          (active ? "var(--color-accent,#2b6cb0)" : "var(--color-border,#e2e8f0)") +
+          ";background:" + (active ? "var(--color-surface-alt,#edf2f7)" : "var(--color-surface,#fff)") +
+          ";cursor:" + (enabled ? "pointer" : "not-allowed") + ";opacity:" + (enabled ? "1" : "0.62") + ';font:inherit;color:inherit;">' +
+          '<span style="flex:0 0 auto;color:' + (active ? "var(--color-accent,#2b6cb0)" : "var(--color-text-muted,#718096)") + ';">' + icon + "</span>" +
+          '<span style="flex:1;min-width:0;">' +
+            '<span style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">' +
+              "<strong>" + esc(row.label) + "</strong>" + status +
+            "</span>" +
+            '<span class="caption muted" style="display:block;margin-top:0.25rem;">' + esc(row.description || "") + "</span>" +
+            (extra ? '<span style="display:block;margin-top:0.35rem;">' + extra + "</span>" : "") +
+          "</span>" +
+        "</button>"
+      );
+    }
+
+    function render() {
+      var data = state.data;
+      if (!data) return;
+      var selected = data.selected_method || "FINGERPRINT";
+      var fingerprint = methodRow(data, "FINGERPRINT") || { code: "FINGERPRINT", label: "Fingerprint Scanner", enabled: false };
+      var face = methodRow(data, "FACE") || { code: "FACE", label: "Facial Verification", enabled: false };
+      var canConfigure = !!data.can_configure;
+      var settings = state.settings || {};
+      host.innerHTML =
+        '<div class="card card-pad" data-biometric-method-selector>' +
+          '<div style="display:flex;justify-content:space-between;gap:0.75rem;align-items:flex-start;flex-wrap:wrap;">' +
+            "<div>" +
+              '<h3 style="font-size:var(--fs-md);margin:0;">Attendance Verification Method</h3>' +
+              '<p class="caption muted" style="margin:0.25rem 0 0;">Choose how this staff member verifies attendance. The choice is saved to the account and restored after refresh and sign-in.</p>' +
+            "</div>" +
+            (canConfigure && (state.data || {}).can_set_method !== false
+              ? '<button type="button" class="btn btn-sm btn-outline" data-method-config-toggle>' +
+                  (state.configuring ? "Close availability" : "Manage availability") +
+                "</button>"
+              : "") +
+          "</div>" +
+          '<div role="radiogroup" aria-label="Attendance verification method" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:0.75rem;margin-top:0.85rem;">' +
+            cardHtml(fingerprint, selected) +
+            cardHtml(face, selected) +
+          "</div>" +
+          (face.enabled
+            ? '<p class="caption muted" style="margin:0.65rem 0 0;">Facial verification uses a one-time motion challenge, server-side anti-spoofing and facial matching. No camera image is stored.</p>'
+            : '<p class="caption muted" style="margin:0.65rem 0 0;">Facial Verification is not enabled. An administrator can enable it after camera and enrollment checks.</p>') +
+          (canConfigure && state.configuring && (state.data || {}).can_set_method !== false
+            ? '<div style="margin-top:0.85rem;padding:0.85rem;border:1px solid var(--color-border,#e2e8f0);border-radius:8px;background:var(--color-surface-alt,#edf2f7);">' +
+                "<strong>Method availability (Administrator)</strong>" +
+                '<p class="caption muted" style="margin:0.25rem 0 0.6rem;">Turn a method off only after the other method is ready for staff. This does not change any enrollment or attendance record.</p>' +
+                '<label class="wf-toggle" style="margin-bottom:0.45rem;"><input type="checkbox" data-method-enabled="FINGERPRINT" ' +
+                  (settings.enable_fingerprint !== false ? "checked" : "") + "> <span><strong>Fingerprint Scanner enabled</strong></span></label>" +
+                '<label class="wf-toggle"><input type="checkbox" data-method-enabled="FACE" ' +
+                  (settings.enable_face === true ? "checked" : "") + "> <span><strong>Facial Verification enabled</strong></span></label>" +
+                '<div class="row-actions" style="margin-top:0.65rem;">' +
+                  '<button type="button" class="btn btn-sm btn-accent" data-method-config-save ' + (state.saving ? "disabled" : "") + ">Save availability</button>" +
+                "</div>" +
+              "</div>"
+            : "") +
+        "</div>";
+
+      host.querySelectorAll("[data-method-select]").forEach(function (button) {
+        button.addEventListener("click", function () {
+          choose(button.getAttribute("data-method-select"));
+        });
+      });
+      var configToggle = host.querySelector("[data-method-config-toggle]");
+      if (configToggle) {
+        configToggle.addEventListener("click", function () {
+          state.configuring = !state.configuring;
+          if (state.configuring && !state.settings) loadSettingsForConfig();
+          render();
+        });
+      }
+      var configSave = host.querySelector("[data-method-config-save]");
+      if (configSave) configSave.addEventListener("click", saveAvailability);
+    }
+
+    refresh(true);
+    return { refresh: function () { return refresh(true); } };
   }
 
   /* ── Mountable UI Panels (Enrollment Card & Maker-Checker Queue) ─────── */
@@ -1140,6 +1799,8 @@
     enrollStaff: enrollStaff,
     revokeStaffFace: revokeStaffFace,
     captureProbeForAttendance: captureProbeForAttendance,
+    requestLivenessChallenge: requestLivenessChallenge,
+    mountMethodSelector: mountMethodSelector,
     mountEnrollmentPanel: mountEnrollmentPanel,
     mountQueue: mountQueue,
     stopAllStreams: stopAllStreams,

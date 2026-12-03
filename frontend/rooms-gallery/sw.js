@@ -8,17 +8,39 @@ importScripts('/rooms-gallery/sync-db.js');
    therefore cannot survive here. The cache names are unchanged on purpose:
    the shell is refreshed in place by `addAll` on install (which overwrites
    each path), and renaming would discard a valid offline download. */
-const SHELL='jone-tv-shell-v2', PREFIX='jone-tv-download-v2-', TAG='jone-tv-download-v2';
+const SHELL='jone-tv-shell-v3', PREFIX='jone-tv-download-v2-', TAG='jone-tv-download-v2';
 const PATHS=['/rooms-gallery/','/rooms-gallery/gallery.css','/rooms-gallery/gallery.js','/rooms-gallery/offline.js','/rooms-gallery/sync-db.js','/rooms-gallery/grid.js','/rooms-gallery/brand.png','/rooms-gallery/icon-192.png','/rooms-gallery/icon-512.png','/rooms-gallery/icon.svg','/rooms-gallery/manifest.webmanifest'];
 const running=new Map();
-self.addEventListener('install',e=>e.waitUntil(caches.open(SHELL).then(c=>c.addAll(PATHS))));
+/* Install/activate repair (2026-12-03): the old worker fetched the shell with
+   the browser HTTP cache in play and then waited for every gallery tab to
+   close before activating. A repaired gallery.js could therefore stay on the
+   server for days while clients kept the cached copy. The shell is now fetched
+   with cache:'no-store' at install, and the new worker activates immediately
+   (the media download caches are separate and are NOT touched). */
+async function refreshShell(){
+  const cache=await caches.open(SHELL);
+  await Promise.all(PATHS.map(async path=>{
+    const response=await fetch(path,{cache:'no-store',credentials:'omit'});
+    if(!response.ok)throw new Error('Gallery shell asset unavailable: '+path+' (HTTP '+response.status+')');
+    await cache.put(path,response);
+  }));
+}
+self.addEventListener('install',e=>e.waitUntil((async()=>{await refreshShell();await self.skipWaiting();})()));
 self.addEventListener('activate',e=>e.waitUntil((async()=>{
   const keys=await caches.keys();await Promise.all(keys.filter(k=>k.startsWith('jone-tv-shell-')&&k!==SHELL).map(k=>caches.delete(k)));
   await self.clients.claim();
 })()));
 function apiOrigin(url){return url.origin===self.location.origin||url.origin==='https://api.jonehotels.com';}
 function isCatalog(url){return apiOrigin(url)&&url.pathname==='/api/rooms-gallery/catalog/';}
-function isMedia(url){return apiOrigin(url)&&/^\/api\/rooms-gallery\/media\/\d+\/(thumb|display|file)\/$/.test(url.pathname)&&!url.search&&!url.hash;}
+function isMedia(url){
+  // Accept the catalog's immutable rendition version (?v=<32 lowercase hex>)
+  // as well as legacy unversioned URLs. Before the versioned-URL repair this
+  // function required an empty query, so every current gallery picture/video
+  // bypassed the worker: offline downloads were never consulted and a replaced
+  // rendition could not be told apart from the old one.
+  const versioned=!url.search||/^\?v=[0-9a-f]{32}$/.test(url.search);
+  return apiOrigin(url)&&/^\/api\/rooms-gallery\/media\/\d+\/(thumb|display|file)\/$/.test(url.pathname)&&versioned&&!url.hash;
+}
 function validJob(job){
   if(!job||!/^[-a-f0-9]{16,64}$/.test(job.job)||job.pendingCache!==PREFIX+job.job||!Array.isArray(job.urls)||job.urls.length>10000||typeof job.catalogText!=='string'||job.catalogText.length>5000000)return false;
   try{const catalog=new URL(job.catalogUrl);return isCatalog(catalog)&&!catalog.search&&job.urls.every(s=>{const u=new URL(s);return u.origin===catalog.origin&&isMedia(u);});}catch(_){return false;}
@@ -159,7 +181,34 @@ async function cachedMedia(request){
 }
 self.addEventListener('fetch',event=>{
   const req=event.request,url=new URL(req.url);if(req.method!=='GET'||req.headers.has('Authorization'))return;
-  if(url.origin===self.location.origin&&PATHS.indexOf(url.pathname)!==-1){event.respondWith(caches.open(SHELL).then(async c=>(await c.match(url.pathname))||fetch(req)));}
+  if(url.origin===self.location.origin&&PATHS.indexOf(url.pathname)!==-1){
+    event.respondWith((async()=>{
+      const cache=await caches.open(SHELL);
+      try{
+        // Online: the network is authoritative, so a deployed gallery.js is
+        // active on the next load. The fresh response also repairs the shell
+        // cache in the background of this request.
+        // ``no-store`` is deliberate: a deployed gallery.js must not be
+        // hidden behind the browser HTTP cache when this worker is already
+        // the active one (the install-time refresh cannot help a JS-only
+        // release if the worker file itself did not change).
+        const response=await fetch(req,{cache:'no-store'});
+        if(response&&response.ok&&response.type==='basic'){
+          try{await cache.put(url.pathname,response.clone());}catch(_){}
+          return response;
+        }
+        // A transient 5xx/redirect/opaque failure must not blank a gallery
+        // whose last good shell is already stored. Fall through to cache.
+        const cached=await cache.match(url.pathname);
+        if(cached)return cached;
+        return response;
+      }catch(_e){
+        const cached=await cache.match(url.pathname);
+        if(cached)return cached;
+        return new Response('The Rooms Gallery is unavailable offline.',{status:503,headers:{'Content-Type':'text/plain'}});
+      }
+    })());
+  }
   else if(isCatalog(url)&&!url.searchParams.has('fresh'))event.respondWith((async()=>{
     try{return await fetch(req);}catch(_){const state=await JoneSyncDB.read().catch(()=>null);if(state&&state.activeCache){const cache=await caches.open(state.activeCache),found=await cache.match(req.url);if(found)return found;}return new Response(JSON.stringify({success:false,message:'Gallery unavailable offline'}),{status:503,headers:{'Content-Type':'application/json'}});}
   })());

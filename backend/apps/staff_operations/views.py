@@ -19,7 +19,7 @@ from .models import (
     PayrollLine, PayrollPeriod, PayrollSalaryPayment, ShiftAssignment, ShiftAssignmentEvent,
     ShiftTemplate, StaffCompensation, StaffDisciplinaryRecord, StaffDocument, StaffPerformanceReview, StaffProfile,
 )
-from apps.core.exceptions import FaceVerificationFailedError
+from apps.core.exceptions import FaceLivenessFailedError, FaceVerificationFailedError
 from .services import face_service, fingerprint_service
 
 from .serializers import (
@@ -702,8 +702,54 @@ class AttendanceClockView(APIView):
         # 2. Facial verification check (if configured/probed)
         elif face_service.face_verification_required() or probe is not None or manual_reason:
             source_key = face_service.clock_source_key(staff=request.user, action=data["action"], raw_key=data["idempotency_key"])
-            outcome, passed = face_service.verify_for_clock(staff=request.user, actor=request.user, action=data["action"],
-                                                            source_key=source_key, probe=probe, manual_reason=manual_reason)
+            liveness_verified = False
+            liveness_method = ""
+            server_descriptor = None
+            pad_verified = False
+            pad_score = None
+            if probe is not None:
+                # The challenge nonce, one-time row, motion sequence, timing and
+                # descriptor continuity are all checked server-side. Only the
+                # resulting server-side boolean is passed to the matcher; a
+                # browser cannot assert liveness itself.
+                from .views_face import _validate_liveness_for
+
+                try:
+                    liveness = _validate_liveness_for(
+                        request, staff=request.user, purpose="CLOCK",
+                        action=data["action"], expected_descriptor=probe,
+                    )
+                    if liveness:
+                        liveness_verified = True
+                        liveness_method = str(liveness.get("method") or "CHALLENGE")
+                        server_descriptor = liveness.get("sface_descriptor")
+                        pad_verified = bool(liveness.get("pad_verified"))
+                        pad_score = liveness.get("pad_score")
+                except FaceLivenessFailedError as exc:
+                    reason = getattr(exc, "liveness_reason", "") or "LIVENESS_FAILED"
+                    outcome = (
+                        face_service.FaceOutcome.LIVENESS_EXPIRED
+                        if reason == "LIVENESS_EXPIRED"
+                        else face_service.FaceOutcome.LIVENESS_FAILED
+                    )
+                    face_service.record_liveness_failure(
+                        staff=request.user, action=data["action"],
+                        source_key=source_key, outcome=outcome,
+                    )
+                    log_action(
+                        actor=request.user, action="ATTENDANCE_FACE_REFUSED", request=request,
+                        metadata={"action": data["action"], "outcome": outcome, "liveness_reason": reason},
+                    )
+                    raise FaceVerificationFailedError(
+                        detail=f"{exc.detail} No attendance was recorded."
+                    )
+            outcome, passed = face_service.verify_for_clock(
+                staff=request.user, actor=request.user, action=data["action"],
+                source_key=source_key, probe=probe, manual_reason=manual_reason,
+                liveness_verified=liveness_verified, liveness_method=liveness_method,
+                server_descriptor=server_descriptor, pad_verified=pad_verified,
+                pad_score=pad_score,
+            )
             if not passed:
                 log_action(actor=request.user, action="ATTENDANCE_FACE_REFUSED", request=request,
                            metadata={"action": data["action"], "outcome": outcome})

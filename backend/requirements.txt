@@ -26,6 +26,12 @@ mysqlclient>=2.2
 
 # --- Media / files ---------------------------------------------------------
 Pillow>=10.0                         # ImageField support + upload validation
+# Server-side facial presentation-attack detection (MiniFASNetV2) and face
+# detection/embedding (YuNet + SFace). The headless wheel has no GUI/X11
+# dependency and is suitable for the API container. Camera JPEGs are decoded
+# in memory, analysed and discarded; they are never written to storage.
+numpy>=1.26,<3
+opencv-python-headless>=4.8,<5
 qrcode>=7.4,<9                       # Self-hosted SVG QR codes for room/table service links
 # Pure-Python PDF generation for server-side receipt attachments (no system
 # libraries required — runs identically on the web service and Celery worker).

@@ -563,7 +563,9 @@ from .payroll_models import (  # noqa: E402,F401
 )
 
 # Facial-verification records live in their own module (descriptor-only, retention-bound).
-from .face_models import FaceTemplate, FaceVerificationAttempt  # noqa: E402,F401
+from .face_models import (  # noqa: E402,F401
+    FaceLivenessChallenge, FaceTemplate, FaceVerificationAttempt, StaffBiometricPreference,
+)
 
 # Fingerprint biometrics and temporary credentials.
 from .biometric_models import (  # noqa: E402,F401

@@ -368,6 +368,8 @@
     faceEnrollment:        "/api/admin/staff-operations/face/enrollment/",
     faceStaff:             "/api/admin/staff-operations/face/staff/",
     faceEnrollments:       "/api/admin/staff-operations/face/enrollments/",
+    faceLivenessChallenge: "/api/admin/staff-operations/face/liveness/challenge/",
+    biometricMethod:       "/api/admin/staff-operations/biometrics/method/",
     temporaryCredential:   "/api/admin/staff-operations/biometrics/temporary-credential/",
     receptionTerminal:     "/api/admin/staff-operations/biometrics/reception-terminal/",
     biometricDevices:      "/api/admin/staff-operations/biometrics/devices/",

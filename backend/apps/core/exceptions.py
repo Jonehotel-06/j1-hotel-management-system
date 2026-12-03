@@ -245,3 +245,40 @@ class FaceVerificationFailedError(JOneAPIError):
     status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
     default_detail = "Facial verification did not pass, so attendance was not recorded."
     default_code = "FACE_VERIFICATION_FAILED"
+
+
+class FaceLivenessFailedError(JOneAPIError):
+    """The camera challenge was missing, expired, replayed or not answered.
+
+    A liveness failure never creates an enrollment/attendance record. The
+    machine-readable reason is returned in ``errors.reason`` so the desk can
+    tell the staff member what to do next (retry the blink, reload the camera,
+    sign in again) without exposing any biometric value.
+    """
+
+    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
+    default_detail = "Facial liveness verification did not pass."
+    default_code = "FACE_LIVENESS_FAILED"
+
+    def __init__(self, detail=None, *, reason: str = ""):
+        super().__init__(detail)
+        self.liveness_reason = str(reason or "")[:48]
+
+    @property
+    def errors_payload(self):
+        return {"reason": self.liveness_reason} if self.liveness_reason else None
+
+
+class FacePadUnavailableError(JOneAPIError):
+    """The server could not run its PAD/face-embedding models.
+
+    This is a deployment/operations fault, not a failed face. It fails closed
+    (no attendance or enrollment) and is retryable once the server is fixed.
+    """
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = (
+        "Facial presentation-attack detection is temporarily unavailable. "
+        "No attendance was recorded. Please try again shortly."
+    )
+    default_code = "FACE_PAD_UNAVAILABLE"

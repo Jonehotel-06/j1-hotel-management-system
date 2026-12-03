@@ -24,7 +24,7 @@ import logging
 import threading
 
 from django.conf import settings
-from django.http import FileResponse, Http404, HttpResponse, JsonResponse, StreamingHttpResponse
+from django.http import FileResponse, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.db import transaction, DatabaseError
 from django.core.exceptions import ImproperlyConfigured, ValidationError as DjangoValidationError
@@ -55,7 +55,21 @@ class PublicView(APIView):
 
 
 def public_url(request, item, rendition):
-    return request.build_absolute_uri(reverse('tv-gallery-public-file', args=[item.pk, rendition]))
+    """Absolute public URL, versioned by the immutable stored rendition key.
+
+    A rebuilt thumbnail/display or a replaced video used to keep the exact
+    same URL. Browsers, proxies and the gallery's own HTTP cache could then
+    keep showing the OLD picture for the life of their freshness window even
+    after the database had been repaired. The storage key is immutable and
+    changes whenever new bytes are written, so ``?v=<key>`` makes a changed
+    rendition a different URL while the path (and every existing unversioned
+    link) keeps working. The bytes themselves are unchanged by this.
+    """
+    url = request.build_absolute_uri(reverse('tv-gallery-public-file', args=[item.pk, rendition]))
+    key, _mime = _rendition_key(item, rendition)
+    if key:
+        url += ('&' if '?' in url else '?') + 'v=' + key
+    return url
 
 
 class Catalog(PublicView):
@@ -67,6 +81,7 @@ class Catalog(PublicView):
         for item in GalleryMedia.objects.filter(room_id__in=grouped, active=True, processing_status='ready', kind__in=['image', 'video']).order_by('-is_cover', 'display_order', 'id'):
             rendition = 'display' if item.kind == 'image' else 'file'
             available = _rendition_present(item, rendition)
+            thumbnail_available = _rendition_present(item, 'thumb') if item.thumbnail_key else False
             grouped[item.room_id].append({
                 'id': item.pk, 'kind': item.kind,
                 'url': public_url(request, item, rendition),
@@ -76,6 +91,10 @@ class Catalog(PublicView):
                 # in the payload so a repaired deployment needs no client
                 # change to start serving it again.
                 'available': available,
+                # A missing poster/thumbnail must not make an offline download
+                # of the otherwise playable image/video fail. The TV can show
+                # its placeholder while the main rendition still plays.
+                'thumbnail_available': thumbnail_available,
             })
         payload = [{'id': entry.room_id, 'number': entry.room.room_number,
                     'type': entry.room.room_type.name, 'media': grouped[entry.room_id]} for entry in rooms]
@@ -224,7 +243,7 @@ def _storage_fault_response(request, item, rendition, outcome):
     )
     if outcome == storage.FILE_STORAGE_UNAVAILABLE:
         available, detail = storage.is_configured()
-        return JsonResponse({
+        response = JsonResponse({
             'success': False,
             'code': 'GALLERY_STORAGE_UNAVAILABLE',
             'message': ('Gallery storage is unavailable on the API server, so stored media '
@@ -233,8 +252,10 @@ def _storage_fault_response(request, item, rendition, outcome):
             'data': {'retryable': True, 'media_id': item.pk, 'rendition': rendition,
                      'storage_configured': available, 'storage_detail': detail},
         }, status=503)
+        response['Cache-Control'] = 'no-store'
+        return response
     key = _rendition_key(item, rendition)[0] or ''
-    return JsonResponse({
+    response = JsonResponse({
         'success': False,
         'code': 'GALLERY_MEDIA_FILE_MISSING' if outcome == storage.FILE_MISSING else 'GALLERY_MEDIA_FILE_UNREADABLE',
         'message': ('The media record exists but its stored file could not be read. '
@@ -244,13 +265,34 @@ def _storage_fault_response(request, item, rendition, outcome):
         'data': {'media_id': item.pk, 'rendition': rendition, 'kind': item.kind,
                  'storage_key': key, 'outcome': outcome, 'retryable': False},
     }, status=500)
+    # A missing/unreadable rendition is a state, not a cacheable resource.
+    # Without this, a browser or intermediary can keep replaying a stale
+    # 404/500 after the file or volume has been repaired.
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+def _not_found_response():
+    """A deliberately uncacheable API 404.
+
+    Django's HTML 404 has no freshness headers, and 404 is a heuristically
+    cacheable status. After a room is re-enabled or a rendition is repaired,
+    a browser/proxy must not keep replaying the old refusal.
+    """
+    response = JsonResponse({
+        'success': False,
+        'code': 'GALLERY_MEDIA_NOT_FOUND',
+        'message': 'The requested gallery media or rendition is not available.',
+    }, status=404)
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 def _serve(request, item, rendition, private=False):
     key, mime = _rendition_key(item, rendition, private=private)
     if key is None:
         # The rendition does not apply to this media type: a genuine 404.
-        raise Http404
+        return _not_found_response()
     path, outcome = storage.resolve(key) if key else (None, storage.FILE_MISSING)
     if (outcome != storage.FILE_OK or path is None) and private and rendition in _REBUILDABLE:
         # Staff preview of a legacy/partially processed image: derive the
@@ -279,6 +321,7 @@ def _serve(request, item, rendition, private=False):
             source.close()
             response = HttpResponse(status=416)
             response['Content-Range'] = 'bytes */%d' % size
+            response['Cache-Control'] = 'no-store'
             return response
         a, b = match.groups()
         if a:
@@ -289,6 +332,7 @@ def _serve(request, item, rendition, private=False):
             source.close()
             response = HttpResponse(status=416)
             response['Content-Range'] = 'bytes */%d' % size
+            response['Cache-Control'] = 'no-store'
             return response
         length = end - start + 1
         source.seek(start)
@@ -312,7 +356,18 @@ def _serve(request, item, rendition, private=False):
     response['Accept-Ranges'] = 'bytes'
     response['X-Content-Type-Options'] = 'nosniff'
     response['Content-Security-Policy'] = "default-src 'none'; sandbox"
-    response['Cache-Control'] = 'private, no-store' if private else 'public, max-age=300'
+    if private:
+        response['Cache-Control'] = 'private, no-store'
+    elif request.GET.get('v') and request.GET.get('v') == key:
+        # The URL names this exact immutable key. A changed rendition gets a
+        # different ?v= URL from the catalog, so this response can be cached
+        # without ever being stale.
+        response['Cache-Control'] = 'public, max-age=31536000, immutable'
+    else:
+        # Unversioned legacy URLs must not pin stale bytes in a browser or
+        # proxy after a repair/replacement. ``no-cache`` permits storage but
+        # requires revalidation; the versioned catalog URL is the fast path.
+        response['Cache-Control'] = 'public, no-cache'
     # Never let browsers render original uploaded files other than recognized AV.
     download = private and rendition == 'file' and item.kind in ('other', 'image')
     if private and rendition == 'original' and item.kind == 'other':
@@ -323,9 +378,9 @@ def _serve(request, item, rendition, private=False):
 
 class PublicFile(PublicView):
     def get(self, request, pk, rendition):
-        item = get_object_or_404(GalleryMedia, pk=pk)
-        if not _visible(item):
-            raise Http404
+        item = GalleryMedia.objects.filter(pk=pk).first()
+        if item is None or not _visible(item):
+            return _not_found_response()
         return _serve(request, item, rendition)
 
 
@@ -618,4 +673,7 @@ class AdminSettings(AdminView):
 
 class AdminFile(AdminView):
     def get(self, request, pk, rendition):
-        return _serve(request, get_object_or_404(GalleryMedia, pk=pk), rendition, private=True)
+        item = GalleryMedia.objects.filter(pk=pk).first()
+        if item is None:
+            return _not_found_response()
+        return _serve(request, item, rendition, private=True)

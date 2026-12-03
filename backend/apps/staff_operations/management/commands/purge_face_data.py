@@ -10,7 +10,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
-from apps.staff_operations.face_models import FaceVerificationAttempt
+from apps.staff_operations.face_models import FaceLivenessChallenge, FaceVerificationAttempt
 from apps.staff_operations.services import face_service
 
 
@@ -22,4 +22,14 @@ class Command(BaseCommand):
         expired = face_service.expire_due_templates(now)
         cutoff = now - timedelta(days=int(getattr(settings, "FACE_ATTEMPT_RETENTION_DAYS", 365)))
         deleted, _ = FaceVerificationAttempt.objects.filter(created_at__lt=cutoff).delete()
-        self.stdout.write(f"Expired templates: {expired}. Deleted attempt rows: {deleted}.")
+        challenge_cutoff = now - timedelta(days=1)
+        challenges, _ = FaceLivenessChallenge.objects.filter(
+            expires_at__lt=challenge_cutoff
+        ).delete()
+        consumed, _ = FaceLivenessChallenge.objects.filter(
+            consumed_at__lt=challenge_cutoff
+        ).delete()
+        self.stdout.write(
+            f"Expired templates: {expired}. Deleted attempt rows: {deleted}. "
+            f"Deleted challenge rows: {challenges + consumed}."
+        )

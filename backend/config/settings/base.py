@@ -608,8 +608,32 @@ STAFF_FACE_VERIFICATION_REQUIRED = config("STAFF_FACE_VERIFICATION_REQUIRED", de
 STAFF_BIOMETRIC_VERIFICATION_REQUIRED = config("STAFF_BIOMETRIC_VERIFICATION_REQUIRED", default=False, cast=bool)
 STAFF_FINGERPRINT_VERIFICATION_REQUIRED = config("STAFF_FINGERPRINT_VERIFICATION_REQUIRED", default=False, cast=bool)
 FACE_MATCH_MAX_DISTANCE = config("FACE_MATCH_MAX_DISTANCE", default=0.5, cast=float)
+FACE_DUPLICATE_MAX_DISTANCE = config("FACE_DUPLICATE_MAX_DISTANCE", default=0.42, cast=float)
 FACE_TEMPLATE_RETENTION_DAYS = config("FACE_TEMPLATE_RETENTION_DAYS", default=365, cast=int)
 FACE_ATTEMPT_RETENTION_DAYS = config("FACE_ATTEMPT_RETENTION_DAYS", default=365, cast=int)
+# The browser flow always answers a one-time motion challenge. Empty keeps
+# the safe automatic policy: liveness is mandatory whenever facial verification
+# is enabled for staff (AttendanceSettings.enable_face) or globally required.
+# Set true/false only to override that policy explicitly.
+FACE_LIVENESS_REQUIRED = config("FACE_LIVENESS_REQUIRED", default="")
+FACE_LIVENESS_CHALLENGE_TTL_SECONDS = config("FACE_LIVENESS_CHALLENGE_TTL_SECONDS", default=180, cast=int)
+# Server-side facial presentation-attack detection and SFace identity matching.
+# The browser's motion challenge is necessary but not sufficient: OpenCV
+# YuNet + MiniFASNetV2 + SFace inspect a short in-memory JPEG sequence on the
+# server. Frames are never persisted. Legacy face-api templates keep their
+# original matcher so existing enrollments do not silently change meaning.
+FACE_PAD_REQUIRED = config("FACE_PAD_REQUIRED", default=True, cast=bool)
+FACE_PAD_MIN_SCORE = config("FACE_PAD_MIN_SCORE", default=0.60, cast=float)
+FACE_PAD_FRAME_FLOOR = config("FACE_PAD_FRAME_FLOOR", default=0.35, cast=float)
+FACE_PAD_MIN_FRAMES = config("FACE_PAD_MIN_FRAMES", default=3, cast=int)
+FACE_PAD_MAX_FRAMES = config("FACE_PAD_MAX_FRAMES", default=8, cast=int)
+FACE_PAD_MAX_FRAME_BYTES = config("FACE_PAD_MAX_FRAME_BYTES", default=1200000, cast=int)
+FACE_PAD_MAX_FRAME_EDGE = config("FACE_PAD_MAX_FRAME_EDGE", default=960, cast=int)
+FACE_PAD_MAX_FRAME_PIXELS = config("FACE_PAD_MAX_FRAME_PIXELS", default=1500000, cast=int)
+FACE_PAD_FRAME_IDENTITY_MIN_COSINE = config("FACE_PAD_FRAME_IDENTITY_MIN_COSINE", default=0.30, cast=float)
+FACE_SFACE_MAX_DISTANCE = config("FACE_SFACE_MAX_DISTANCE", default=1.128, cast=float)
+FACE_SFACE_DUPLICATE_MAX_DISTANCE = config("FACE_SFACE_DUPLICATE_MAX_DISTANCE", default=1.05, cast=float)
+FACE_BIOMETRIC_MODEL_DIR = config("FACE_BIOMETRIC_MODEL_DIR", default="")
 PORTAL_SESSION_TOUCH_MINUTES = config("PORTAL_SESSION_TOUCH_MINUTES", default=15, cast=int)
 PORTAL_CHALLENGES_PER_EMAIL_PER_HOUR = config("PORTAL_CHALLENGES_PER_EMAIL_PER_HOUR", default=5, cast=int)
 

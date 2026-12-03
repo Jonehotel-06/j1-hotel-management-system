@@ -1,12 +1,16 @@
+from unittest import mock
+
 from django.test import override_settings
 from apps.staff_operations.attendance_settings_models import AttendanceSettings
 from apps.staff_operations.models import AttendanceRecord
-from tests.test_staff_face_verification import SAME_FACE, OTHER_FACE, ENROLLED, CLOCK
+from tests.test_staff_face_verification import (
+    SAME_FACE, OTHER_FACE, ENROLLED, CLOCK, _liveness_payload,
+)
 from tests.base import BaseAPITestCase
 from tests.factories import make_staff
 from apps.accounts.models import User
 from apps.staff_operations.face_models import FaceTemplate
-from apps.staff_operations.services import face_service
+from apps.staff_operations.services import face_pad_service, face_service
 from tests.test_staff_face_verification import Workstation, issue_desktop_key
 
 
@@ -30,18 +34,56 @@ class EitherBiometricAttendanceTests(BaseAPITestCase):
         return self.client.post(CLOCK, {"action": "CLOCK_IN", "idempotency_key": key, **extra},
                                 format="json", HTTP_X_JONE_DESKTOP_KEY=self.desk_key)
 
+    def _liveness(self, action='CLOCK_IN', descriptor=SAME_FACE):
+        self.auth(self.worker)
+        payload = _liveness_payload(
+            self.client, purpose='CLOCK', action=action, descriptor=descriptor,
+        )
+        payload['pad_frames'] = [
+            {'t': 500 + index * 180, 'image': 'data:image/jpeg;base64,ZmFrZQ=='}
+            for index in range(3)
+        ]
+        return payload
+
+    def _clock_with_pad(self, **extra):
+        # The model boundary is mocked; the API/contract under test is not.
+        with mock.patch.object(
+            face_pad_service, 'analyse_capture',
+            return_value={
+                'verified': True, 'method': 'MINIFASNET_V2', 'score': 0.97,
+                'frame_scores': [0.97, 0.97, 0.97], 'frame_count': 3,
+                'sface_descriptor': [0.01] * 128, 'identity_frame': 0,
+            },
+        ):
+            return self._clock(**extra)
+
     def test_face_is_accepted_as_alternative_to_generic_biometric(self):
-        response = self._clock(face_probe=SAME_FACE, key='either-match')
+        response = self._clock_with_pad(
+            face_probe=SAME_FACE, face_liveness=self._liveness(), key='either-match',
+        )
         self.assertEqual(response.status_code, 201, response.content)
         self.assertEqual(AttendanceRecord.objects.get(staff=self.worker).verification_method, 'FACE')
 
     def test_bad_face_and_missing_probe_are_rejected(self):
-        self.assertEqual(self._clock(face_probe=OTHER_FACE, key='either-bad').status_code, 422)
+        # A valid liveness challenge proves a live capture; it must not make a
+        # non-matching face acceptable.
+        bad = self._clock_with_pad(
+            face_probe=OTHER_FACE,
+            face_liveness=self._liveness(descriptor=OTHER_FACE),
+            key='either-bad',
+        )
+        self.assertEqual(bad.status_code, 422)
+        # Descriptor-only submissions cannot bypass the liveness requirement.
+        self.assertEqual(self._clock(face_probe=SAME_FACE, key='either-no-liveness').status_code, 422)
         self.assertEqual(self._clock(key='either-none').status_code, 422)
         self.assertFalse(AttendanceRecord.objects.filter(staff=self.worker).exists())
 
     @override_settings(STAFF_FINGERPRINT_VERIFICATION_REQUIRED=True)
     def test_explicit_fingerprint_only_cannot_be_bypassed_with_face(self):
-        response = self._clock(face_probe=SAME_FACE, key='fingerprint-only')
+        response = self._clock(
+            face_probe=SAME_FACE,
+            face_liveness=self._liveness(),
+            key='fingerprint-only',
+        )
         self.assertEqual(response.status_code, 422)
         self.assertFalse(AttendanceRecord.objects.filter(staff=self.worker).exists())

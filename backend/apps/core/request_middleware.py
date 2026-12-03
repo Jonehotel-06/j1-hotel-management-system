@@ -57,7 +57,25 @@ class RequestContextMiddleware:
             # financial data. Mark every API outcome non-storable so private
             # browser caches and shared intermediaries cannot replay it across
             # sessions. Django admin pages also carry privileged account data.
-            if path.startswith("/api/") or path in {"/django-admin", "/django-admin/"} or path.startswith("/django-admin/"):
+            #
+            # The one deliberate exception is a SUCCESSFUL, versioned response
+            # from the public, explicitly opted-in Rooms Gallery media
+            # endpoint. Those bytes are public by design and the URL names the
+            # exact immutable storage key, so the view marks them
+            # ``public, max-age=31536000, immutable``. Overwriting that policy
+            # here made every rendition ``private, no-store`` and defeated the
+            # URL versioning that keeps a repaired/replaced picture from being
+            # replayed stale. Unversioned media, errors and authenticated
+            # /manage/media/ responses never match and stay non-storable.
+            is_public_gallery_media = (
+                request.method in {"GET", "HEAD"}
+                and path.startswith("/api/rooms-gallery/media/")
+                and response.status_code in {200, 206}
+                and str(response.get("Cache-Control", "")).startswith(
+                    "public, max-age=31536000, immutable"
+                )
+            )
+            if (path.startswith("/api/") and not is_public_gallery_media) or path in {"/django-admin", "/django-admin/"} or path.startswith("/django-admin/"):
                 response["Cache-Control"] = "private, no-store, max-age=0, must-revalidate"
                 response["Pragma"] = "no-cache"
                 response["Expires"] = "0"

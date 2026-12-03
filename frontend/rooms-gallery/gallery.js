@@ -9,7 +9,15 @@
   function push(next){ state = next; history.pushState(next, ''); render(); }
   function stopModal(){ clearInterval(timer); timer=null; video.pause(); video.removeAttribute('src'); video.load(); photo.removeAttribute('src'); }
   function focus(el){ if(el && !el.disabled) el.focus(); }
-  function mediaFor(room, type){return room.media.filter(function(m){return m.kind === type;});}
+  // The catalog marks records whose stored bytes cannot be served as
+  // ``available: false``. Skipping them is what keeps a missing/stale file
+  // from becoming a broken slide or a black video frame; the record itself is
+  // never deleted and returns to the rotation as soon as storage is repaired.
+  function mediaFor(room, type){return room.media.filter(function(m){return m.kind === type && m.available !== false;});}
+  // A missing thumbnail must never take down an otherwise playable image or
+  // video. Older cached catalogs do not carry the flag, so only an explicit
+  // false suppresses the poster; the normal <img> error fallback still runs.
+  function thumbnailFor(item){return item && item.thumbnail && item.thumbnail_available !== false ? item.thumbnail : null;}
   function roomsFor(type){return catalog.rooms.filter(function(r){return type === 'image' || mediaFor(r,'video').length;});}
   function updateConnection(){
     var online = navigator.onLine;
@@ -43,7 +51,7 @@
       grid.style.gridTemplateRows='repeat('+layout.rows+', '+layout.cardHeight+'px)';
       list.slice(page*layout.pageSize,(page+1)*layout.pageSize).forEach(function(room){
         var button=document.createElement('button'); button.className='room-card'; button.dataset.room=room.id;
-        var images=mediaFor(room,'image'); var vids=mediaFor(room,'video'); var thumb=(mode==='video' && vids.length && vids[0].thumbnail)?vids[0].thumbnail:(images.length?images[0].thumbnail:null);
+        var images=mediaFor(room,'image'); var vids=mediaFor(room,'video'); var thumb=(mode==='video' && vids.length)?thumbnailFor(vids[0]):(images.length?thumbnailFor(images[0]):null);
         if(thumb){var img=document.createElement('img'); img.src=thumb; img.alt=''; img.loading='lazy'; img.onerror=function(){img.replaceWith(placeholder());}; button.appendChild(img);} else button.appendChild(placeholder());
         var title=document.createElement('strong'); title.textContent='ROOM '+room.number; button.appendChild(title);
         button.addEventListener('click',function(){lastFocus=button; selection=room; photoIndex=0; push({mode:mode,room:room.id});});
@@ -69,7 +77,7 @@
       photo.src=items[photoIndex].url; photo.alt='Room '+selection.number;
       if(items.length>1){var next=new Image();next.src=items[(photoIndex+1)%items.length].url;}
     }else{
-      video.pause(); var posters=mediaFor(selection,'image');video.poster=items[photoIndex].thumbnail || (posters.length?(posters[0].thumbnail||''):''); video.src=items[photoIndex].url; video.muted=true;video.loop=true;video.playsInline=true;
+      video.pause(); var posters=mediaFor(selection,'image');video.poster=thumbnailFor(items[photoIndex]) || (posters.length?(thumbnailFor(posters[0])||''):''); video.src=items[photoIndex].url; video.muted=true;video.loop=true;video.playsInline=true;
       $('play-video').hidden=true; var promise=video.play(); if(promise && promise.catch) promise.catch(function(){$('play-video').hidden=false;});
     }
   }
@@ -121,7 +129,9 @@
   if('serviceWorker' in navigator) navigator.serviceWorker.register('/rooms-gallery/sw.js',{scope:'/rooms-gallery/'}).then(updateConnection).catch(updateConnection);
   replace({mode:null,room:null}); updateConnection();
   var controller=typeof AbortController!=='undefined'?new AbortController():null;var timeout=setTimeout(function(){if(controller)controller.abort();},12000);
-  fetch(JoneOffline.apiBase()+'/api/rooms-gallery/catalog/',controller?{signal:controller.signal}:{})
+  var catalogOptions={cache:'no-store',credentials:'omit'};
+  if(controller)catalogOptions.signal=controller.signal;
+  fetch(JoneOffline.apiBase()+'/api/rooms-gallery/catalog/',catalogOptions)
     .then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.text();})
     .then(function(text){var result=JSON.parse(text);if(!result.success||!result.data)throw new Error('Invalid gallery response');catalog=result.data;if(mode && !state.room)showGrid();return JoneOffline.noteCatalog(text).then(updateConnection);})
     .catch(function(){ $('connection').textContent=navigator.onLine?'Gallery unavailable · Try again later':'Offline · Gallery is not synchronized'; })
