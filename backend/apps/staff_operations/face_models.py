@@ -51,6 +51,73 @@ class FaceTemplate(TimeStampedModel):
         self.descriptor = []
         self.browser_descriptor = []
 
+    @staticmethod
+    def _enc_key() -> bytes:
+        import hashlib
+        raw = str(getattr(settings, "FACE_TEMPLATE_ENCRYPTION_KEY", "") or settings.SECRET_KEY or "jone-face-key")
+        return hashlib.sha256(f"jone-face-tpl-v1:{raw}".encode("utf-8")).digest()
+
+    @classmethod
+    def encrypt_vector(cls, values) -> dict:
+        import base64
+        import hashlib
+        import hmac
+        import json
+        import os
+
+        if not values:
+            return []
+        payload = json.dumps([float(v) for v in values], separators=(",", ":")).encode("utf-8")
+        nonce = os.urandom(16)
+        key = cls._enc_key()
+        keystream = bytearray()
+        counter = 0
+        while len(keystream) < len(payload):
+            keystream.extend(hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest())
+            counter += 1
+        ct = bytes(a ^ b for a, b in zip(payload, keystream))
+        tag = hmac.new(key, nonce + ct, hashlib.sha256).digest()
+        return {
+            "v": 1,
+            "n": base64.b64encode(nonce).decode("ascii"),
+            "c": base64.b64encode(ct).decode("ascii"),
+            "t": base64.b64encode(tag).decode("ascii"),
+        }
+
+    @classmethod
+    def decrypt_vector(cls, stored) -> list[float]:
+        import base64
+        import hashlib
+        import hmac
+        import json
+
+        if not stored:
+            return []
+        if isinstance(stored, list):
+            return [float(v) for v in stored]
+        if isinstance(stored, dict) and stored.get("v") == 1:
+            nonce = base64.b64decode(stored["n"])
+            ct = base64.b64decode(stored["c"])
+            tag = base64.b64decode(stored["t"])
+            key = cls._enc_key()
+            expected = hmac.new(key, nonce + ct, hashlib.sha256).digest()
+            if not hmac.compare_digest(tag, expected):
+                raise ValueError("Face template integrity check failed.")
+            keystream = bytearray()
+            counter = 0
+            while len(keystream) < len(ct):
+                keystream.extend(hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest())
+                counter += 1
+            pt = bytes(a ^ b for a, b in zip(ct, keystream))
+            return [float(v) for v in json.loads(pt.decode("utf-8"))]
+        return []
+
+    def set_descriptor(self, values):
+        self.descriptor = self.encrypt_vector(values)
+
+    def get_descriptor(self) -> list[float]:
+        return self.decrypt_vector(self.descriptor)
+
 
 class FaceVerificationAttempt(models.Model):
     staff = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="face_verification_attempts")

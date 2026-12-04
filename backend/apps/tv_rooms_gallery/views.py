@@ -539,6 +539,7 @@ class MediaChange(serializers.Serializer):
     active = serializers.BooleanField(required=False)
     is_cover = serializers.BooleanField(required=False)
     order = serializers.IntegerField(required=False, min_value=0, max_value=1000000)
+    name = serializers.CharField(required=False, allow_blank=False, max_length=200, trim_whitespace=True)
 
 
 class AdminRebuildRenditions(AdminView):
@@ -598,6 +599,7 @@ class AdminMediaItem(AdminView):
             for field in ('active', 'is_cover'):
                 if field in values: setattr(item, field, values[field])
             if 'order' in values: item.display_order = values['order']
+            if 'name' in values: item.original_name = values['name'][:200]
             item.save()
         log_action(actor=request.user, action='TV_GALLERY_MEDIA_CHANGED', instance=item, request=request)
         return Response(admin_media(item))

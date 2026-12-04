@@ -91,7 +91,7 @@
         <div class="filter-bar">
           <div class="field"><label class="field-label" for="pos-search">Search orders</label><input class="input" id="pos-search" placeholder="Order, guest, table"></div>
           <div class="field"><label class="field-label" for="pos-mode-filter">Mode</label><select class="select" id="pos-mode-filter"><option value="">All available modes</option><option value="ROOM_SERVICE">Room service</option><option value="RESTAURANT">Restaurant</option><option value="BAR">Bar</option><option value="TAKEAWAY">Takeaway</option></select></div>
-          <div class="field"><label class="field-label" for="pos-status-filter">Status</label><select class="select" id="pos-status-filter"><option value="">All statuses</option><option value="DRAFT">Draft</option><option value="SUBMITTED">Submitted</option><option value="PREPARING">Preparing</option><option value="READY">Ready</option><option value="DELIVERED">Delivered</option><option value="CANCELLED">Cancelled</option></select></div>
+          <div class="field"><label class="field-label" for="pos-status-filter">Status</label><select class="select" id="pos-status-filter"><option value="">All statuses</option><option value="IN_PROGRESS">In progress (active)</option><option value="UNPAID">Unpaid / partially paid</option><option value="DRAFT">Draft</option><option value="SUBMITTED">Submitted</option><option value="PREPARING">Preparing</option><option value="READY">Ready</option><option value="DELIVERED">Delivered</option><option value="CANCELLED">Cancelled</option></select></div>
           <div class="field"><button class="btn btn-sm" id="pos-apply" type="button">Apply</button></div>
         </div>
         <div class="panel-body no-pad">
@@ -180,6 +180,7 @@
               <div class="field-error" data-pos-table-error hidden></div>
               <div class="pos-ticket-list" data-pos-restaurant-table-register hidden style="margin-top:.85rem;" aria-label="Registered tables"></div>
               <div class="pos-ticket-list" data-pos-table-sessions style="margin-top:.85rem;" aria-live="polite"></div>
+              <div class="card card-pad" data-pos-table-outstanding hidden style="margin-top:.85rem;" aria-live="polite"></div>
             </div>
           </section>
           <section class="panel">
@@ -607,7 +608,57 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
     if(!target)return;
     target.innerHTML=rows.length?rows.map(function(session){var selectedNow=session.reference===state.selectedTableSession;var detail=Number(session.order_count||0)+' order(s) · '+Number(session.active_order_count||0)+' in progress · '+Number(session.unpaid_order_count||0)+' unpaid · '+JONE.esc(money(session.net_ordered_amount!=null?session.net_ordered_amount:session.total_ordered_amount,'NGN'))+' ordered';var transfer=hasCapability('restaurant.order.manage',['admin','manager','general_manager','restaurant_manager','waiter'])?'<button type="button" class="btn btn-sm btn-outline" data-pos-transfer-table-session="'+JONE.esc(session.reference)+'">Transfer table</button>':'';return '<div class="pos-ticket"><div class="pos-summary"><strong>'+JONE.esc(session.table_code)+(session.table_name?' · '+JONE.esc(session.table_name):'')+'</strong><span class="badge">'+JONE.esc(session.covers)+' covers</span></div><p>'+JONE.esc(session.table_section||'Main dining')+' · opened '+JONE.esc(session.opened_at?JONE.formatDateTime(session.opened_at):'—')+'<br>'+JONE.esc(detail)+'</p><div class="pos-action-stack" style="margin-top:.55rem;"><button type="button" class="btn btn-sm '+(selectedNow?'':'btn-outline')+'" data-pos-select-table-session="'+JONE.esc(session.reference)+'">'+(selectedNow?'Selected for order':'Use this table')+'</button>'+transfer+'<button type="button" class="btn btn-sm btn-outline" data-pos-close-table-session="'+JONE.esc(session.reference)+'">Close session</button></div></div>';}).join(''):'<div class="empty-state"><h3>No open table sessions</h3><p>Choose a registered table and open a service session to begin dine-in orders.</p></div>';
   }
-  function selectRestaurantTableSession(reference){state.selectedTableSession=(state.tableSessions||[]).some(function(row){return row.reference===reference;})?reference:null;renderRestaurantSessions();}
+  function selectRestaurantTableSession(reference){
+    state.selectedTableSession=(state.tableSessions||[]).some(function(row){return row.reference===reference;})?reference:null;
+    renderRestaurantSessions();
+    var session=(state.tableSessions||[]).find(function(row){return row.reference===state.selectedTableSession;});
+    if(session){loadTableOutstandingOrders(session.table_id,session.table_code,session.table_name);}
+    else{var panel=document.querySelector('[data-pos-table-outstanding]');if(panel){panel.hidden=true;panel.innerHTML='';}}
+  }
+  async function loadTableOutstandingOrders(tableId,tableCode,tableName){
+    var panel=document.querySelector('[data-pos-table-outstanding]');
+    if(!panel)return;
+    if(!tableId){panel.hidden=true;panel.innerHTML='';return;}
+    panel.hidden=false;
+    panel.innerHTML='<p class="caption">Loading outstanding orders for '+JONE.esc(tableCode||('Table #'+tableId))+'…</p>';
+    try{
+      var res=await window.API.list('posOrders',{table_id:tableId,outstanding:1,include_lines:1,page_size:100});
+      var orders=listItems(res);
+      if(!orders.length){
+        panel.innerHTML='<div class="empty-state"><h3>'+JONE.esc(tableCode||('Table #'+tableId))+(tableName?' · '+JONE.esc(tableName):'')+'</h3><p>No unsettled or in-progress orders for this table.</p></div>';
+        return;
+      }
+      var totalItems=0,totalBalance=0,totalOrdered=0;
+      orders.forEach(function(o){
+        var lines=Array.isArray(o.lines)?o.lines:[];
+        lines.forEach(function(l){totalItems+=Number(l.quantity||0);});
+        if(!lines.length)totalItems+=Number(o.line_count||0);
+        totalOrdered+=Number(o.net_total!=null?o.net_total:(o.total_amount||0));
+        totalBalance+=Number(o.outstanding_balance!=null?o.outstanding_balance:Math.max(0,Number(o.total_amount||0)-Number(o.amount_paid||0)));
+      });
+      var header='<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;margin-bottom:.65rem;">'
+        +'<div><strong>'+JONE.esc(tableCode||('Table #'+tableId))+(tableName?' · '+JONE.esc(tableName):'')+' — Outstanding Orders</strong>'
+        +'<div class="caption">'+orders.length+' order(s) · '+totalItems+' item(s) · '+JONE.esc(money(totalOrdered,'NGN'))+' total · <strong>'+JONE.esc(money(totalBalance,'NGN'))+' unpaid</strong></div></div>'
+        +'<button type="button" class="btn btn-sm btn-outline" data-pos-refresh-table-outstanding="'+JONE.esc(tableId)+'">Refresh</button></div>';
+      var cards=orders.map(function(o){
+        var lines=Array.isArray(o.lines)?o.lines:[];
+        var paid=Number(o.amount_paid||0);
+        var bal=Number(o.outstanding_balance!=null?o.outstanding_balance:Math.max(0,Number(o.total_amount||0)-paid));
+        var rowsHtml=lines.length?lines.map(function(l){
+          return '<tr><td>'+JONE.esc(l.item_name||l.name||'Item')+'</td><td>'+JONE.esc(l.quantity)+'</td><td>'+JONE.esc(money(l.unit_price,o.currency||'NGN'))+'</td><td>'+JONE.esc(money(l.line_total,o.currency||'NGN'))+'</td></tr>';
+        }).join(''):'<tr><td colspan="4" class="caption">No line items</td></tr>';
+        return '<details class="pos-ticket" style="margin-top:.5rem;" open><summary class="pos-summary" style="cursor:pointer;">'
+          +'<span><strong>'+JONE.esc(o.reference)+'</strong> · '+JONE.esc(o.created_at?JONE.formatDateTime(o.created_at):'—')+(o.created_by_display?' · '+JONE.esc(o.created_by_display):'')+'</span>'
+          +'<span>'+JONE.dashboard.statusPill(o.status)+' '+JONE.dashboard.statusPill(o.settlement_status||'UNPAID')+' <strong>'+JONE.esc(money(bal,o.currency||'NGN'))+' due</strong></span>'
+          +'</summary>'
+          +'<div style="margin-top:.5rem;"><p class="caption">Total: '+JONE.esc(money(o.net_total!=null?o.net_total:o.total_amount,o.currency||'NGN'))+' · Paid: '+JONE.esc(money(paid,o.currency||'NGN'))+' · Balance: '+JONE.esc(money(bal,o.currency||'NGN'))+'</p>'
+          +'<div class="table-wrap"><table class="table"><thead><tr><th>Item</th><th>Qty</th><th>Unit price</th><th>Subtotal</th></tr></thead><tbody>'+rowsHtml+'</tbody></table></div></div></details>';
+      }).join('');
+      panel.innerHTML=header+cards;
+    }catch(err){
+      panel.innerHTML='<div class="field-error">Could not load outstanding orders: '+JONE.esc((err&&err.message)||'Refresh and try again.')+'</div>';
+    }
+  }
   async function loadRestaurantTables(silent){
     if(!hasCapability('restaurant.order.manage',['admin','manager','general_manager','restaurant_manager','waiter']))return true;
     var select=document.getElementById('pos-open-table');if(select&&!silent)select.innerHTML='<option value="">Loading tables…</option>';
@@ -841,7 +892,10 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
     var out={page:state.page,page_size:JONE.dashboard.pageSize()};
     var search=(document.getElementById("pos-search").value||"").trim();if(search)out.search=search;
     var modeValue=document.getElementById("pos-mode-filter").value;if(modeValue)out.mode=modeValue;
-    var statusValue=document.getElementById("pos-status-filter").value;if(statusValue)out.status=statusValue;
+    var statusValue=document.getElementById("pos-status-filter").value;
+    if(statusValue==="IN_PROGRESS"){out.in_progress=1;out.include_lines=1;}
+    else if(statusValue==="UNPAID"){out.unpaid=1;out.include_lines=1;}
+    else if(statusValue){out.status=statusValue;}
     return out;
   }
   async function loadOrders(page,silent){

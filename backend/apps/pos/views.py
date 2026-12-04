@@ -1022,11 +1022,62 @@ class PosOrderListCreateView(APIView):
             queryset = queryset.filter(stay__reference=stay_reference)
         if table_session_reference := (request.query_params.get("table_session") or "").strip():
             queryset = queryset.filter(table_session__reference=table_session_reference)
+        if table_id_raw := (request.query_params.get("table_id") or "").strip():
+            try:
+                table_id = int(table_id_raw)
+            except ValueError:
+                from rest_framework.exceptions import ValidationError
+                raise ValidationError({"table_id": "Invalid table ID."})
+            table = RestaurantTable.objects.filter(pk=table_id).first()
+            if table is None:
+                queryset = queryset.none()
+            else:
+                queryset = queryset.filter(
+                    Q(table_session__table_id=table.pk)
+                    | Q(table_session__isnull=True, table_number__iexact=table.code)
+                )
+        if str(request.query_params.get("in_progress") or "").strip().lower() in {"1", "true", "yes"}:
+            queryset = queryset.filter(
+                status__in=[
+                    PosOrder.Status.DRAFT,
+                    PosOrder.Status.SUBMITTED,
+                    PosOrder.Status.PREPARING,
+                    PosOrder.Status.READY,
+                ]
+            )
+        if str(request.query_params.get("unpaid") or "").strip().lower() in {"1", "true", "yes"}:
+            queryset = queryset.exclude(status=PosOrder.Status.CANCELLED).filter(
+                settlement_status__in=[
+                    PosOrder.SettlementStatus.UNPAID,
+                    PosOrder.SettlementStatus.PARTIALLY_PAID,
+                ]
+            )
+        if str(request.query_params.get("outstanding") or "").strip().lower() in {"1", "true", "yes"}:
+            queryset = queryset.exclude(status=PosOrder.Status.CANCELLED).filter(
+                Q(
+                    status__in=[
+                        PosOrder.Status.DRAFT,
+                        PosOrder.Status.SUBMITTED,
+                        PosOrder.Status.PREPARING,
+                        PosOrder.Status.READY,
+                    ]
+                )
+                | Q(
+                    settlement_status__in=[
+                        PosOrder.SettlementStatus.UNPAID,
+                        PosOrder.SettlementStatus.PARTIALLY_PAID,
+                    ]
+                )
+            )
         if search := request.query_params.get("search"):
             queryset = queryset.filter(Q(reference__icontains=search) | Q(guest_name__icontains=search) | Q(table_number__icontains=search))
+        include_lines = str(request.query_params.get("include_lines") or "").strip().lower() in {"1", "true", "yes"}
+        if include_lines:
+            queryset = queryset.prefetch_related("lines")
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(queryset, request, view=self)
-        serializer = PosOrderListSerializer(page, many=True)
+        serializer_cls = PosOrderSerializer if include_lines else PosOrderListSerializer
+        serializer = serializer_cls(page, many=True)
         return paginator.get_paginated_response(serializer.data)
 
     def post(self, request):

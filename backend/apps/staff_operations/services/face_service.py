@@ -249,7 +249,7 @@ def request_enrollment(*, staff: User, actor: User, descriptor=None,
             _clear(old, FaceTemplate.Status.REJECTED, decided_by=None, note="superseded by a newer request")
         template = FaceTemplate.objects.create(
             staff=staff, status=FaceTemplate.Status.PENDING,
-            descriptor=values, browser_descriptor=browser_values,
+            descriptor=FaceTemplate.encrypt_vector(values), browser_descriptor=browser_values,
             model_version=model_version,
         )
     log_action(
@@ -278,7 +278,7 @@ def request_supervised_enrollment(*, staff: User, actor: User, descriptor=None,
         template = FaceTemplate.objects.create(
             staff=staff,
             status=FaceTemplate.Status.PENDING,
-            descriptor=values,
+            descriptor=FaceTemplate.encrypt_vector(values),
             browser_descriptor=browser_values,
             model_version=model_version,
             decision_note=f"Captured by {actor.email}"[:200],
@@ -325,13 +325,13 @@ def approve_enrollment(*, template: FaceTemplate, approver: User) -> FaceTemplat
             assert_no_conflicting_face(
                 staff=locked.staff,
                 model_version=SFACE_MODEL_VERSION,
-                sface_descriptor=locked.descriptor,
+                sface_descriptor=locked.get_descriptor(),
                 browser_descriptor=locked.browser_descriptor,
                 include_pending=False,
             )
         else:
             assert_no_conflicting_face(
-                staff=locked.staff, descriptor=locked.descriptor, include_pending=False,
+                staff=locked.staff, descriptor=locked.get_descriptor(), include_pending=False,
             )
         for previous in FaceTemplate.objects.select_for_update().filter(staff_id=locked.staff_id, status=FaceTemplate.Status.ACTIVE):
             _clear(previous, FaceTemplate.Status.REVOKED, decided_by=approver, note="replaced by a newer approved enrollment")
@@ -482,7 +482,7 @@ def verify_for_clock(
         _record(staff=staff, action=action, outcome=FaceOutcome.PROBE_INVALID, source_key=source_key)
         return FaceOutcome.PROBE_INVALID, False
 
-    gap = distance(values, list(template.descriptor))
+    gap = distance(values, template.get_descriptor())
     threshold = sface_match_threshold() if server_side else match_threshold()
     outcome = FaceOutcome.VERIFIED if gap <= threshold else FaceOutcome.NO_MATCH
     _record(
@@ -828,12 +828,12 @@ def assert_no_conflicting_face(
         candidate_is_sface = template.model_version == SFACE_MODEL_VERSION
         matched = False
         if server_values is not None and candidate_is_sface:
-            matched = distance(server_values, list(template.descriptor)) <= sface_duplicate_threshold()
+            matched = distance(server_values, template.get_descriptor()) <= sface_duplicate_threshold()
         if not matched and browser_values:
             if candidate_is_sface:
                 other_browser = list(template.browser_descriptor or [])
             else:
-                other_browser = list(template.descriptor or [])
+                other_browser = template.get_descriptor()
             if other_browser:
                 try:
                     matched = distance(browser_values, other_browser) <= duplicate_max_distance()

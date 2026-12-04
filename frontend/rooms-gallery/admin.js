@@ -478,6 +478,17 @@
         });
         actions.appendChild(orderInput);actions.appendChild(saveOrder);
       }
+      var renameBtn=button('Rename',function(){
+        var nextName=window.prompt('Enter a new name for this media item:',item.name||'');
+        if(nextName===null)return;
+        nextName=nextName.trim();
+        if(!nextName)return;
+        return runAction(renameBtn,'Saving name…','Media name updated.',async function(){
+          await api('manage/media/'+item.id+'/',json('PATCH',{name:nextName}));
+          await load();
+        });
+      });
+      actions.appendChild(renameBtn);
 
       /* --- video processing ------------------------------------------ */
       if(item.kind==='video'&&item.processing_status!=='ready'){

@@ -130,7 +130,7 @@ services:
     runtime: python
     plan: starter
     buildCommand: "pip install -r requirements.txt"
-    startCommand: "celery -A config worker -l info --concurrency=2"
+    startCommand: "celery -A config worker -l info --concurrency=2 --queues celery,tv_gallery"
     envVars:
       - fromGroup: jone-shared
 
