@@ -1384,6 +1384,16 @@
       var response = await client.post(terminalEndpoint(), payload, { headers: deskHeaders() });
       return (response && response.data) || {};
     },
+    /* Face-verified clock actions for the desk: the caller has already run the
+       camera capture; this posts the signed-in desk credential plus the
+       liveness response and the probe descriptor. The server decides. */
+    faceAction: async function (payload) {
+      var client = api();
+      if (!client) throw new Error("The API client did not load on this page.");
+      var body = Object.assign({ face_clock: "true" }, payload || {});
+      var response = await client.post(terminalEndpoint(), body, { headers: deskHeaders() });
+      return (response && response.data) || {};
+    },
     attendanceNote: function (result) {
       var res = result || {};
       if (res.created === true || res.attendance_created === true) {

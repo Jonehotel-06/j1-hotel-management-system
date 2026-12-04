@@ -238,9 +238,14 @@
     return endpoints[name] || fallback;
   }
 
-  async function requestLivenessChallenge(purpose, action, staffId) {
+  async function requestLivenessChallenge(purpose, action, staffId, extra) {
     var payload = { purpose: purpose, action: action || "" };
     if (staffId) payload.staff_id = staffId;
+    if (extra && typeof extra === "object") {
+      Object.keys(extra).forEach(function (key) {
+        if (extra[key] !== undefined && extra[key] !== null && extra[key] !== "") payload[key] = extra[key];
+      });
+    }
     var headers = window.Auth && typeof window.Auth.desktopHeaders === "function"
       ? window.Auth.desktopHeaders()
       : {};
@@ -806,6 +811,7 @@
     var livenessPurpose = opts.livenessPurpose || "";
     var livenessAction = opts.livenessAction || "";
     var livenessStaffId = opts.staffId || null;
+    var livenessExtra = opts.extra || null;
 
     return new Promise(function (resolve) {
       var settled = false;
@@ -1051,7 +1057,7 @@
 
         var challenge;
         try {
-          challenge = await requestLivenessChallenge(livenessPurpose, livenessAction, livenessStaffId);
+          challenge = await requestLivenessChallenge(livenessPurpose, livenessAction, livenessStaffId, livenessExtra);
           currentChallenge = challenge;
         } catch (challengeError) {
           setStatus(

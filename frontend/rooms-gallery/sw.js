@@ -210,7 +210,18 @@ self.addEventListener('fetch',event=>{
     })());
   }
   else if(isCatalog(url)&&!url.searchParams.has('fresh'))event.respondWith((async()=>{
-    try{return await fetch(req);}catch(_){const state=await JoneSyncDB.read().catch(()=>null);if(state&&state.activeCache){const cache=await caches.open(state.activeCache),found=await cache.match(req.url);if(found)return found;}return new Response(JSON.stringify({success:false,message:'Gallery unavailable offline'}),{status:503,headers:{'Content-Type':'application/json'}});}
+    /* Online OR the server answering an error: a transient 5xx used to blank a
+       TV that holds a complete, ready offline download, because only network
+       exceptions fell back to the cached catalog. Any non-OK answer now falls
+       back the same way the shell and the media handlers already do — the
+       existing records (and their media) keep playing until a sync replaces
+       them. A 503 only when there is no usable offline copy to serve. */
+    let res=null;
+    try{res=await fetch(req);}catch(_){res=null;}
+    if(res&&res.ok)return res;
+    const state=await JoneSyncDB.read().catch(()=>null);
+    if(state&&state.activeCache){const cache=await caches.open(state.activeCache),found=await cache.match(req.url);if(found)return found;}
+    return res||new Response(JSON.stringify({success:false,message:'Gallery unavailable offline'}),{status:503,headers:{'Content-Type':'application/json'}});
   })());
   else if(isMedia(url))event.respondWith(cachedMedia(req));
 });

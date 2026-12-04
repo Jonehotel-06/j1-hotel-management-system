@@ -14,6 +14,7 @@ from django.utils.text import slugify
 from apps.accounts.capabilities import has_capability
 from apps.audit.services import log_action
 from apps.core.pagination import StandardPagination
+from apps.core.utils import staff_display_name, staff_person_name
 from apps.core.permissions import HasCapability
 from apps.core.responses import success_response
 from apps.finance.models import CashSession, Folio
@@ -38,6 +39,7 @@ from .serializers import (
     PosOrderDetailSerializer,
     PosRoomServiceStaySerializer,
     PosOrderListSerializer,
+    PosOrderSerializer,
     PosOrderReturnCreateSerializer,
     PosOrderReturnRefundConfirmSerializer,
     PosOrderReturnSerializer,
@@ -45,6 +47,7 @@ from .serializers import (
     PosOrderSubmitSerializer,
     PosReturnableOrderSerializer,
     PosTenderCaptureSerializer,
+    TableSettlementCaptureSerializer,
     RestaurantTableSerializer,
     RestaurantTableSessionCloseSerializer,
     RestaurantTableSessionCreateSerializer,
@@ -926,6 +929,70 @@ class PosRestaurantTableSessionDetailView(APIView):
         if session is None:
             raise NotFound("Restaurant table session not found.")
         return success_response(RestaurantTableSessionSerializer(session).data)
+
+
+@extend_schema(tags=["Admin · POS"], summary="Settle every collectable unsettled order on a table in one call")
+class PosRestaurantTableSettleView(APIView):
+    """One consolidated settlement for a table's collectable orders.
+
+    The outstanding-balances panel calls this once: the server distributes the
+    tender over the table's unsettled, delivered and charged orders, oldest
+    first, capping each at its own balance. Nothing is printed here — printing
+    the combined receipt is a separate, explicit operator action. Room-service
+    and not-yet-delivered orders are never collected; they are reported in
+    ``skipped``.
+    """
+
+    permission_classes = [HasCapability]
+    required_capability = "payment.capture"
+
+    def post(self, request, pk):
+        serializer = TableSettlementCaptureSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        table = RestaurantTable.objects.filter(pk=pk).first()
+        if table is None:
+            raise NotFound("Restaurant table not found.")
+        cash_session = None
+        if data["method"] == PosTender.Method.CASH:
+            cash_session = CashSession.objects.filter(reference=data["cash_session_reference"]).first()
+            if cash_session is None:
+                raise NotFound("Cash session not found.")
+        settlement = order_service.settle_table_outstanding(
+            table=table, method=data["method"], amount=data["amount"], actor=request.user,
+            cash_session=cash_session, external_reference=data["external_reference"], notes=data["notes"],
+            currency=data["currency"], idempotency_key=data["idempotency_key"],
+            expected_outstanding=data.get("expected_outstanding"),
+        )
+        # The combined receipt names the cashier; the server derives the name
+        # (never an e-mail address).
+        settlement["staff_name"] = staff_person_name(request.user) or staff_display_name(request.user) or ""
+        # Audit the settlement; log_action never breaks the main operation.
+        log_action(
+            actor=request.user,
+            action="POS_TABLE_SETTLEMENT_CAPTURED",
+            instance=table,
+            request=request,
+            metadata={
+                "settlement_reference": settlement.get("settlement_reference"),
+                "table_code": settlement.get("table_code"),
+                "applied_total": settlement.get("applied_total"),
+                "balance_after": settlement.get("balance_after"),
+                "currency": settlement.get("currency"),
+                "method": settlement.get("method"),
+                "replayed": bool(settlement.get("replayed")),
+            },
+        )
+        replayed = bool(settlement.get("replayed"))
+        return success_response(
+            settlement,
+            message=(
+                "This settlement was already recorded; no money moved again."
+                if replayed else
+                "Table settlement recorded."
+            ),
+            status=status.HTTP_200_OK if replayed else status.HTTP_201_CREATED,
+        )
 
 
 @extend_schema(tags=["Admin · POS"], summary="Transfer an open restaurant table session")

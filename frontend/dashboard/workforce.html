@@ -147,6 +147,22 @@
           <p class="caption muted">Scan a staff member's fingerprint on the left to verify attendance status or issue a 6-digit numeric workstation access code.</p>
         </div>
       </div>
+      <div class="card card-pad" data-wf-rt-face style="margin-top:1.25rem;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
+          <h3 style="font-size:var(--fs-md);margin:0;">Face clock (desk camera)</h3>
+          <span class="caption muted">The staff member verifies their own face at this desk</span>
+        </div>
+        <p class="caption muted" style="margin-top:0.35rem;">Type the staff member&rsquo;s email, employee code or staff ID in the box above, then choose the action. The camera capture runs at this desk and is checked against their approved facial enrolment — the identifier only names the person for the capture, it never proves who they are. The DigitalPersona reader above is unchanged.</p>
+        <div class="row-actions" style="margin-top:0.5rem;">
+          <button class="btn btn-sm btn-accent" type="button" data-wf-rt-face="CLOCK_IN">Clock in</button>
+          <button class="btn btn-sm btn-outline" type="button" data-wf-rt-face="BREAK_STARTED">Start break</button>
+          <button class="btn btn-sm btn-outline" type="button" data-wf-rt-face="BREAK_ENDED">End break</button>
+          <button class="btn btn-sm btn-outline" type="button" data-wf-rt-face="CLOCK_OUT">Clock out</button>
+          <button class="btn btn-sm btn-outline" type="button" data-wf-rt-face="ISSUE_CODE">Issue code</button>
+          <button class="btn btn-sm btn-outline" type="button" data-wf-rt-face="VERIFY_STATUS">Verify status</button>
+        </div>
+        <p class="caption" data-wf-rt-face-state role="status" aria-live="polite" style="margin-top:0.5rem;"></p>
+      </div>
       <div class="card card-pad" data-wf-rt-fallback hidden style="margin-top:1.25rem;">
         <h3 style="font-size:var(--fs-md);margin:0 0 0.35rem;">Supervised fallback (manager / administrator)</h3>
         <p class="caption muted">Use only when the scanner or the employee's finger genuinely cannot be read. A manager fallback needs the recorded failure from the failed scan above; an administrator may authorise one without a prior attempt. This card works away from the front desk for management accounts &mdash; which is how a supervisor covers a reader outage on a non-reception device &mdash; and every fallback is audited with your account, this reason and the authority used. The issued code stays valid for that employee's repeat sign-ins until they clock out. Ordinary staff can never issue one.</p>
@@ -1197,7 +1213,101 @@ if(window.Auth&&typeof window.Auth.loadCapabilities==="function"){window.Auth.lo
       JONE.ui.toast(message,"error");
     }finally{JONE.releaseGuard(issue);}
   });
+  /* ------------------------------------------------------------------------
+     Reception terminal — FACE clock.
+     The camera capture runs right here at the desk, bound to this browser's
+     sign-in session. The server resolves the identifier, issues a one-time
+     TERMINAL liveness challenge bound to that person, consumes it exactly
+     once, matches 1:1 against the ACTIVE facial template, and only then
+     records the attendance / mints the workstation code. No client-claimed
+     identity is trusted; nothing is recorded before the face passes.
+     ------------------------------------------------------------------------ */
+  (function(){
+    var terminalApi=window.JONE&&window.JONE.readerAgent&&window.JONE.readerAgent.terminal;
+    var face=window.JONE&&window.JONE.faceVerification;
+    var stateLine=document.querySelector("[data-wf-rt-face-state]");
+    var buttons=document.querySelectorAll("[data-wf-rt-face]");
+    if(!buttons.length)return;
+    function say(text,kind){
+      if(!stateLine)return;
+      stateLine.textContent=text||"";
+      stateLine.dataset.kind=kind||"";
+      stateLine.style.color=kind==="error"?"var(--color-danger,#b42318)":(kind==="success"?"var(--color-success,#027a48)":"");
+    }
+    function newIdem(){
+      try{
+        var bytes=new Uint8Array(16);crypto.getRandomValues(bytes);
+        return Array.from(bytes).map(function(b){return b.toString(16).padStart(2,"0");}).join("");
+      }catch(_){return String(Date.now())+"-"+Math.random().toString(16).slice(2);}
+    }
+    function terminalResultHtml(res,action){
+      res=res||{};
+      var html='<div><strong>'+JONE.esc(res.staff_name||"Unknown staff member")+'</strong> ('+JONE.esc(res.employee_code||("EMP-"+(res.staff_id||"—")))+')</div>'
+        +'<div class="caption muted">Face verified · '+JONE.esc(String(action||"").replace(/_/g," "))+(res.attendance_reference?' · '+JONE.esc(res.attendance_reference):'')+'</div>';
+      var attendanceNote=terminalApi&&typeof terminalApi.attendanceNote==="function"?terminalApi.attendanceNote(res):"";
+      if(attendanceNote)html+='<p class="caption muted" data-wf-rt-attendance-note>'+JONE.esc(attendanceNote)+'</p>';
+      if(res.clock_out_at)html+='<p class="caption muted">Clocked out at '+JONE.esc(String(res.clock_out_at).slice(0,19).replace("T"," "))+(res.worked_minutes!=null?' · worked '+JONE.esc(String(res.worked_minutes))+' minutes':'')+'</p>';
+      if(res.access_code){
+        html+='<div style="margin-top:0.65rem;padding:0.75rem;border:1px dashed var(--color-primary,#373435);border-radius:8px;text-align:center;"><div class="caption muted">6-DIGIT NUMERIC ACCESS CODE</div><div data-reception-issued-code style="font-size:1.6rem;font-weight:800;letter-spacing:0.28em;">'+JONE.esc(res.access_code)+'</div></div>'
+          +'<p class="caption muted" style="margin-top:0.5rem;">The employee can sign in with this code as often as they need to until they clock out.</p>';
+      }
+      return html;
+    }
+    var labelByAction={CLOCK_IN:"Clock in",CLOCK_OUT:"Clock out",BREAK_STARTED:"Start break",BREAK_ENDED:"End break",ISSUE_CODE:"Issue code",VERIFY_STATUS:"Verify status"};
+    buttons.forEach(function(button){
+      button.addEventListener("click",async function(){
+        var action=button.getAttribute("data-wf-rt-face")||"CLOCK_IN";
+        var raw=(document.getElementById("wf-rt-identifier").value||"").trim();
+        if(!raw){JONE.ui.toast("Type the staff member's email, employee code or numeric staff ID first.","warning");return;}
+        if(!face||typeof face.openCaptureModal!=="function"){JONE.ui.toast("The face verification module did not load on this page. Refresh and try again.","error");return;}
+        if(!terminalApi||typeof terminalApi.faceAction!=="function"){JONE.ui.toast("The reception terminal module did not load on this page. Refresh and try again.","error");return;}
+        var lookup=terminalApi.identifierPayload(raw);
+        var capture;
+        try{
+          capture=await face.openCaptureModal({
+            title:"Face check · "+(labelByAction[action]||action),
+            subtitle:"The staff member looks directly at the camera and follows the on-screen instruction. The capture is verified by the server; nothing is recorded until the face passes.",
+            actionLabel:"Verify & "+(action==="VERIFY_STATUS"?"Verify":"Record"),
+            livenessPurpose:"TERMINAL",
+            livenessAction:action,
+            extra:lookup,
+          });
+        }catch(err){
+          say((err&&err.message)||"The camera capture failed.","error");
+          return;
+        }
+        if(!capture||!capture.ok){say("Capture cancelled; nothing was recorded.","");return;}
+        if(!JONE.guardSubmit(button))return;
+        say("Verifying the face with the server…","");
+        try{
+          var payload=Object.assign({},lookup,{
+            action:action,
+            face_probe:capture.embedding,
+            face_liveness:capture.liveness,
+            idempotency_key:newIdem(),
+          });
+          var res=await terminalApi.faceAction(payload);
+          var box=document.getElementById("wf-rt-result");
+          if(box)box.innerHTML=terminalResultHtml(res,action);
+          if(res&&res.action==="VERIFY_STATUS"){
+            say(res.enrolled?("Face enrolment active"+(res.expires_at?" (expires "+String(res.expires_at).slice(0,10)+")":"")+"."):"No active face enrolment for this staff member.",res.enrolled?"success":"error");
+          }else{
+            say("Done — "+(labelByAction[action]||action)+" recorded at the desk.","success");
+          }
+          JONE.ui.toast("Face verification passed; "+String(labelByAction[action]||action).toLowerCase()+" completed.","success");
+          if(typeof loadAttendance==="function")loadAttendance(1);
+        }catch(err){
+          var message=(err&&err.message)||(err&&err.data&&err.data.message)||"Facial verification did not pass. Nothing was recorded.";
+          say(message,"error");
+          JONE.ui.toast(message,"error");
+        }finally{
+          JONE.releaseGuard(button);
+        }
+      });
+    });
+  })();
 })();
 })();
+
 </script><script src="../js/pwa.js?v=1.2.0"></script><script src="../js/version.js?v=1.2.0"></script><script src="../js/update-checker.js?v=1.2.0"></script>
 </body></html>

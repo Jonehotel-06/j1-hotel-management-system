@@ -6,7 +6,7 @@ from typing import Iterable, Mapping
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from apps.core.utils import hotel_today, parse_whole_count
@@ -20,7 +20,7 @@ from apps.finance.services.references import generate_finance_reference
 from apps.finance.services.tax_policy import customer_tax_amount
 from apps.stays.models import Stay
 
-from ..models import KitchenTicket, MenuCategory, MenuItem, MenuModifier, PosOrder, PosOrderEvent, PosOrderLine, PosTender
+from ..models import KitchenTicket, MenuCategory, MenuItem, MenuModifier, PosOrder, PosOrderEvent, PosOrderLine, PosTender, RestaurantTable
 from .table_service import lock_open_table_session, record_order_added
 
 CENT = Decimal("0.01")
@@ -1092,7 +1092,7 @@ def order_outstanding_balance(order, *, captured=None) -> Decimal:
 @transaction.atomic
 def capture_direct_tender(
     *, order, method: str, amount, actor, cash_session=None, external_reference="", notes="",
-    currency="", idempotency_key="", expected_outstanding_balance=None,
+    currency="", idempotency_key="", expected_outstanding_balance=None, settlement_reference="",
 ):
     """Capture tender for a delivered direct sale as a distinct collection entry.
 
@@ -1111,7 +1111,10 @@ def capture_direct_tender(
       screen cannot collect an amount that another cashier already changed;
     * a repeated ``idempotency_key`` (double click, retried request, lost
       response) returns the tender that already exists instead of collecting a
-      second time.
+      second time;
+    * ``settlement_reference`` (used by the table-level consolidated settlement)
+      is recorded on the tender, on the ledger entry and on the order event so
+      the whole split can be traced back to the one settlement it belongs to.
 
     The hotel's existing evidence conventions are preserved: the tender keeps its
     own reference, is posted to the ledger as a PAYMENT_COLLECTION against the
@@ -1153,6 +1156,7 @@ def capture_direct_tender(
             f"({captured} of {order.net_total} {order_currency} collected); there is no balance to collect."
         )
 
+    settlement_reference = str(settlement_reference or "").strip()[:64]
     idempotency_key = str(idempotency_key or "").strip()[:96]
     if idempotency_key:
         # Checked under the order row lock, so a concurrent duplicate either
@@ -1208,7 +1212,10 @@ def capture_direct_tender(
         cash_session=session,
         captured_by=actor,
         notes=(notes or "")[:500],
-        metadata={"idempotency_key": idempotency_key} if idempotency_key else {},
+        metadata={
+            **({"idempotency_key": idempotency_key} if idempotency_key else {}),
+            **({"settlement_reference": settlement_reference} if settlement_reference else {}),
+        },
     )
     source_key = f"pos-collection:{tender.reference}"
     financial_transaction, _ = create_posted_transaction(
@@ -1219,7 +1226,12 @@ def capture_direct_tender(
         source_reference=order.reference,
         external_reference=tender.external_reference or tender.reference,
         narrative=f"POS tender {tender.reference} for {order.reference}",
-        metadata={"pos_order_id": order.pk, "pos_tender_id": tender.pk, "method": method},
+        metadata={
+            "pos_order_id": order.pk,
+            "pos_tender_id": tender.pk,
+            "method": method,
+            **({"settlement_reference": settlement_reference} if settlement_reference else {}),
+        },
         currency=order_currency,
         business_date=hotel_today(),
         lines=[
@@ -1271,6 +1283,274 @@ def capture_direct_tender(
             "method": method,
             "balance_before": str(outstanding),
             "balance_after": str(order_outstanding_balance(order, captured=new_captured)),
+            **({"settlement_reference": settlement_reference} if settlement_reference else {}),
         },
     )
     return tender
+
+
+@transaction.atomic
+def settle_table_outstanding(
+    *, table, method: str, amount, actor, cash_session=None, external_reference="", notes="",
+    currency="", idempotency_key="", expected_outstanding=None,
+):
+    """Settle every collectable, unsettled order on a table in one call.
+
+    This is the consolidated table settlement used by the POS outstanding
+    panel. One POST distributes the tender over the table's unsettled,
+    collectable orders (delivered and charged, direct-sale modes) oldest
+    first, capping each order at its own outstanding balance, and records one
+    tender per order that received money. All of the per-order evidence is the
+    same as a single tender capture: a PAYMENT_COLLECTION ledger entry per
+    order, the cash session's expected cash bumped per cash order, and a
+    TENDER_CAPTURED event per order — every one of them stamped with the same
+    ``settlement_reference`` so the split traces back to this one settlement.
+
+    Guarantees:
+
+    * the whole distribution runs in one transaction: it either all lands or
+      none of it does;
+    * only ``CAPTURED`` tenders count, and each order can never accept more
+      than its own outstanding balance — an over-collection is refused for
+      every method except cash;
+    * fixed change semantics for cash: the guest may hand over more than the
+      table owes, only the balance is recorded, and the difference is returned
+      as change (``balance 0 -> change``). For any other method an amount
+      above the remaining balance is refused;
+    * room-service orders (guest folio) and orders that are not delivered and
+      charged yet are never collected here; they are reported in ``skipped``
+      with the reason so the operator knows they were left out, not lost;
+    * mixed currencies are refused — settle each currency separately;
+    * a retried ``idempotency_key`` short-circuits to the settlement that was
+      already recorded and never moves money a second time;
+    * nothing is printed by this call. Printing the combined receipt is a
+      separate, explicit operator action.
+    """
+    base_key = str(idempotency_key or "").strip()[:80]
+    if method not in PosTender.Method.values:
+        raise ValidationError("Invalid POS tender method.")
+    presented_currency = str(currency or "").strip().upper()
+
+    # ---------------------------------------------------------------------
+    # Replay guard: the distribution above the tenders is atomic, so if any
+    # tender already exists for this key, the whole settlement committed.
+    # Return what was recorded instead of collecting again.
+    # ---------------------------------------------------------------------
+    if base_key:
+        existing = list(
+            PosTender.objects.filter(metadata__idempotency_key__startswith=f"{base_key}#o", status=PosTender.Status.CAPTURED)
+            .select_related("order")
+            .order_by("pk")
+        )
+        if existing:
+            applied_by_order: dict[int, Decimal] = {}
+            for tender in existing:
+                applied_by_order[tender.order_id] = (
+                    applied_by_order.get(tender.order_id, Decimal("0.00")) + Decimal(tender.amount)
+                ).quantize(CENT)
+            fresh_orders = PosOrder.objects.filter(pk__in=list(applied_by_order))
+            orders_payload = []
+            for order in fresh_orders:
+                applied = applied_by_order.get(order.pk, Decimal("0.00"))
+                orders_payload.append({
+                    "reference": order.reference,
+                    "net_total": str(Decimal(order.net_total).quantize(CENT)),
+                    "outstanding_before": None,  # not recoverable at replay time; fresh figures below are authoritative
+                    "previously_paid": str(
+                        (tender_captured_amount(order) - applied).quantize(CENT)
+                    ),
+                    "amount_applied": str(applied),
+                    "tender_reference": "",
+                    "replayed": True,
+                    "outstanding_after": str(order_outstanding_balance(order)),
+                    "settlement_status": order.settlement_status,
+                })
+            orders_payload.sort(key=lambda row: row["reference"])
+            balance_after = sum(
+                (Decimal(row["outstanding_after"]) for row in orders_payload), Decimal("0.00")
+            ).quantize(CENT)
+            applied_total = sum(applied_by_order.values(), Decimal("0.00")).quantize(CENT)
+            return {
+                "settlement_reference": existing[0].metadata.get("settlement_reference", ""),
+                "table_id": table.pk,
+                "table_code": table.code,
+                "currency": (existing[0].currency or "NGN").upper(),
+                "method": method,
+                "balance_before": None,
+                "previously_paid_total": str(
+                    sum((Decimal(row["previously_paid"]) for row in orders_payload), Decimal("0.00")).quantize(CENT)
+                ),
+                "applied_total": str(applied_total),
+                "change": "0.00",
+                "balance_after": str(balance_after),
+                "fully_settled": balance_after == Decimal("0.00"),
+                "idempotency_key": base_key,
+                "replayed": True,
+                "orders": orders_payload,
+                "skipped": [],
+                "note": "This settlement was already recorded for this idempotency key; no money moved again.",
+            }
+
+    try:
+        table = RestaurantTable.objects.select_for_update().get(pk=table.pk)
+    except RestaurantTable.DoesNotExist as exc:
+        raise ValidationError("Restaurant table not found.") from exc
+
+    candidates = list(
+        PosOrder.objects.select_for_update()
+        .filter(
+            Q(table_session__table_id=table.pk)
+            | Q(table_session__isnull=True, table_number__iexact=table.code)
+        )
+        .exclude(status=PosOrder.Status.CANCELLED)
+        .order_by("created_at", "pk")
+    )
+
+    collectable = []
+    skipped = []
+    for order in candidates:
+        if order.settlement_status not in (
+            PosOrder.SettlementStatus.UNPAID,
+            PosOrder.SettlementStatus.PARTIALLY_PAID,
+        ):
+            continue
+        reason = ""
+        if order.mode == PosOrder.Mode.ROOM_SERVICE:
+            reason = "Room-service orders settle through the guest folio, not a direct tender."
+        elif order.status != PosOrder.Status.DELIVERED or not order.charge_transaction_id:
+            reason = "Order is not delivered and charged yet."
+        else:
+            outstanding = order_outstanding_balance(order)
+            if outstanding > Decimal("0.00"):
+                collectable.append((order, outstanding))
+                continue
+            reason = "No outstanding balance to collect."
+        skipped.append({"reference": order.reference, "reason": reason})
+
+    if not collectable:
+        if skipped:
+            details = "; ".join(f"{row['reference']} ({row['reason']})" for row in skipped[:5])
+            raise ValidationError(
+                "None of this table's unsettled orders can take a direct tender yet: " + details
+            )
+        raise ValidationError("There are no unsettled orders on this table.")
+
+    currencies = {(order.currency or "NGN").upper() for order, _ in collectable}
+    if len(currencies) > 1:
+        raise ValidationError(
+            f"This table has unsettled orders in more than one currency ({', '.join(sorted(currencies))}). "
+            "Settle each currency separately."
+        )
+    settle_currency = currencies.pop()
+    if presented_currency and presented_currency != settle_currency:
+        raise ValidationError(
+            f"These orders are denominated in {settle_currency}; a {presented_currency} tender cannot settle them."
+        )
+
+    balance_before = sum((outstanding for _, outstanding in collectable), Decimal("0.00")).quantize(CENT)
+    previously_paid = sum(
+        (Decimal(order.net_total) - outstanding for order, outstanding in collectable),
+        Decimal("0.00"),
+    ).quantize(CENT)
+
+    if expected_outstanding is not None:
+        try:
+            expected = Decimal(str(expected_outstanding)).quantize(CENT)
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValidationError({"expected_outstanding": "Enter a valid outstanding balance."}) from exc
+        if expected != balance_before:
+            raise ValidationError(
+                f"The outstanding balance changed: this screen showed {expected} {settle_currency}, "
+                f"but {balance_before} {settle_currency} is still owed. Reload the table and collect the "
+                "current balance."
+            )
+
+    amount = _money(amount, positive=True)
+    # Fixed change semantics: a cash guest may hand over more than the table
+    # owes — only the balance is recorded and the difference is returned as
+    # change. Every other method is refused when it exceeds the balance.
+    if method != PosTender.Method.CASH and amount > balance_before:
+        raise ValidationError(
+            f"Tender exceeds the table's unpaid balance: {amount} {settle_currency} was presented but only "
+            f"{balance_before} {settle_currency} is still owed. Collect at most the remaining balance."
+        )
+    applied_budget = min(amount, balance_before)
+    change = (amount - applied_budget).quantize(CENT) if method == PosTender.Method.CASH else Decimal("0.00")
+
+    settlement_reference = _new_reference("STL", PosTender)
+
+    remaining = applied_budget
+    entries = []
+    for order, outstanding in collectable:
+        cut = remaining if remaining < outstanding else outstanding
+        entry = {
+            "reference": order.reference,
+            "net_total": str(Decimal(order.net_total).quantize(CENT)),
+            "outstanding_before": str(outstanding),
+            "previously_paid": str((Decimal(order.net_total) - outstanding).quantize(CENT)),
+            "amount_applied": "0.00",
+            "tender_reference": "",
+            "replayed": False,
+        }
+        if cut > Decimal("0.00"):
+            tender = capture_direct_tender(
+                order=order,
+                method=method,
+                amount=cut,
+                actor=actor,
+                cash_session=cash_session,
+                external_reference=external_reference,
+                notes=notes,
+                currency=settle_currency,
+                idempotency_key=f"{base_key}#o{order.pk}" if base_key else "",
+                settlement_reference=settlement_reference,
+            )
+            entry["amount_applied"] = str(tender.amount)
+            entry["tender_reference"] = tender.reference
+            entry["replayed"] = bool(getattr(tender, "idempotent_replay", False))
+            remaining = (remaining - tender.amount).quantize(CENT)
+        entries.append(entry)
+
+    # Fresh figures for the response (the captures above mutated them).
+    fresh_by_pk = {
+        order.pk: order
+        for order in PosOrder.objects.filter(pk__in=[order.pk for order, _ in collectable])
+    }
+    balance_after = Decimal("0.00")
+    for order, _ in collectable:
+        fresh = fresh_by_pk[order.pk]
+        outstanding_after = order_outstanding_balance(fresh)
+        for entry in entries:
+            if entry["reference"] == fresh.reference:
+                entry["outstanding_after"] = str(outstanding_after)
+                entry["settlement_status"] = fresh.settlement_status
+                break
+        balance_after += outstanding_after
+    balance_after = balance_after.quantize(CENT)
+
+    captured_entries = [entry for entry in entries if entry["tender_reference"]]
+    applied_total = sum((Decimal(entry["amount_applied"]) for entry in captured_entries), Decimal("0.00")).quantize(CENT)
+    replayed_all = bool(captured_entries) and all(entry["replayed"] for entry in captured_entries)
+
+    return {
+        "settlement_reference": settlement_reference,
+        "table_id": table.pk,
+        "table_code": table.code,
+        "currency": settle_currency,
+        "method": method,
+        "balance_before": str(balance_before),
+        "previously_paid_total": str(previously_paid),
+        "applied_total": str(applied_total),
+        "change": str(change),
+        "balance_after": str(balance_after),
+        "fully_settled": balance_after == Decimal("0.00"),
+        "idempotency_key": base_key,
+        "replayed": replayed_all,
+        "orders": entries,
+        "skipped": skipped,
+        "note": (
+            "This settlement was already recorded for this idempotency key; no money moved again."
+            if replayed_all else
+            "Settlement recorded. Print the combined receipt only when the operator asks for it."
+        ),
+    }

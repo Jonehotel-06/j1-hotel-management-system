@@ -196,12 +196,28 @@
     JONE.icons.inject(grid);
   }
 
+  /* The admin gallery endpoint is paginated (StandardPagination, 10 per page).
+     Asking for one page and rendering it as "the gallery" is what made every
+     record after the tenth invisible with no way to reach it — the grid has
+     no pager. Walk every page (bounded) so existing records never disappear
+     from this screen just because they fell outside page 1. */
+  async function loadAll(){
+    var collected=[], page=1;
+    for(;;){
+      var res=await window.API.list("gallery", {page:page, page_size:100});
+      var list=window.API.normalizeList(res.data, res.pagination);
+      var batch=list.items||[];
+      collected=collected.concat(batch);
+      var pagination=(res && res.pagination) || {};
+      if(!pagination.next || !batch.length) return collected;
+      page+=1;
+      if(page>20) throw new Error("The gallery has more than 2,000 records; refusing to load them all at once.");
+    }
+  }
   async function load(){
     grid.innerHTML='<div class="loading-block" style="grid-column:1/-1;"><div class="spinner" role="status"></div><p class="muted">Loading gallery&hellip;</p></div>';
     try{
-      var res=await window.API.list("gallery");
-      var list=window.API.normalizeList(res.data, res.pagination).items;
-      items=list||[];
+      items=await loadAll();
       if(!items.length){ grid.innerHTML='<div class="empty-state" style="grid-column:1/-1;border:0;"><h3>No gallery images yet</h3></div>'; return; }
       render();
     }catch(err){

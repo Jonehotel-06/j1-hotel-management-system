@@ -463,6 +463,22 @@ class PosOrderListSerializer(serializers.ModelSerializer):
         return self.get_outstanding_balance(obj) != "0.00"
 
 
+class PosOrderSerializer(PosOrderListSerializer):
+    """List + prefetched lines, for ``include_lines=1`` on the orders list.
+
+    The outstanding-balances panel needs the line items alongside the list
+    payload. This adds only ``lines`` (the view prefetches them); the tender,
+    event and kitchen-ticket nesting of the detail serializer is deliberately
+    not pulled in so listing stays a bounded number of queries.
+    """
+
+    lines = PosOrderLineSerializer(many=True, read_only=True)
+
+    class Meta(PosOrderListSerializer.Meta):
+        fields = [*PosOrderListSerializer.Meta.fields, "lines"]
+        read_only_fields = fields
+
+
 class PosOrderDetailSerializer(PosOrderListSerializer):
     lines = PosOrderLineSerializer(many=True, read_only=True)
     tenders = PosTenderSerializer(many=True, read_only=True)
@@ -645,6 +661,50 @@ class PosTenderCaptureSerializer(serializers.Serializer):
     def validate(self, attrs):
         if attrs["method"] == PosTender.Method.CASH and not attrs.get("cash_session_reference"):
             raise serializers.ValidationError({"cash_session_reference": "Cash tender requires an open cash session."})
+        currency = (attrs.get("currency") or "").strip().upper()
+        if currency and len(currency) != 3:
+            raise serializers.ValidationError({"currency": "Currency must be a three-letter ISO code."})
+        attrs["currency"] = currency
+        attrs["idempotency_key"] = (attrs.get("idempotency_key") or "").strip()
+        return attrs
+
+
+class TableSettlementCaptureSerializer(serializers.Serializer):
+    """Input for the consolidated (one call) table settlement.
+
+    The operator captures a single tender that the server distributes over the
+    table's collectable, unsettled orders, oldest first, capping each order at
+    its own outstanding balance. As with a single tender:
+
+    * ``amount`` is the money handed over — never trusted as a balance; the
+      service recomputes what is owed from the orders and their captured
+      tenders and refuses an over-collection for non-cash methods. Cash may
+      exceed the balance; the difference is returned as change;
+    * ``cash_session_reference`` is required for cash and must be the
+      acting cashier's open drawer (validated in the service);
+    * ``expected_outstanding`` — the combined outstanding balance the screen
+      displayed; a mismatch refuses the whole settlement;
+    * ``idempotency_key`` — one key per form open; a retried request returns
+      the settlement that was already recorded instead of collecting twice.
+
+    Nothing is printed by this endpoint; printing the combined receipt is a
+    separate, explicit operator action.
+    """
+
+    method = serializers.ChoiceField(choices=PosTender.Method.choices)
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
+    cash_session_reference = serializers.CharField(required=False, allow_blank=True, max_length=64, default="")
+    external_reference = serializers.CharField(required=False, allow_blank=True, max_length=120, default="")
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=500, default="")
+    currency = serializers.CharField(required=False, allow_blank=True, max_length=3, default="")
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=96, default="")
+    expected_outstanding = serializers.DecimalField(
+        required=False, allow_null=True, max_digits=12, decimal_places=2, min_value=Decimal("0.00")
+    )
+
+    def validate(self, attrs):
+        if attrs["method"] == PosTender.Method.CASH and not attrs.get("cash_session_reference"):
+            raise serializers.ValidationError({"cash_session_reference": "Cash settlement requires an open cash session."})
         currency = (attrs.get("currency") or "").strip().upper()
         if currency and len(currency) != 3:
             raise serializers.ValidationError({"currency": "Currency must be a three-letter ISO code."})

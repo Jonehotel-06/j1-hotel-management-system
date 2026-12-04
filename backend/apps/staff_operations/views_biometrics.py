@@ -12,6 +12,7 @@ from apps.accounts.desktop_policy import (
 from apps.core.permissions import HasCapability
 from apps.core.responses import success_response
 from apps.core.pagination import StandardPagination
+from apps.core.exceptions import FaceLivenessFailedError, FacePadUnavailableError
 
 from .biometric_models import (
     FingerprintDevice,
@@ -484,19 +485,39 @@ class ReceptionAttendanceTerminalView(APIView):
         identifiers = _terminal_identifier_kwargs(request.data)
         target_ws_ref = (request.data.get("workstation_reference") or ws_reference).strip()
 
-        try:
-            result = fingerprint_service.reception_attendance_workstation_action(
-                action=action,
-                probe=probe,
-                workstation_reference=target_ws_ref,
-                **identifiers,
-                actor=request.user if getattr(request.user, "is_authenticated", False) else None,
-                manual_override_reason=manual_override_reason,
-                classification=failure_classification,
-                note=failure_note,
-            )
-        except DjangoValidationError as exc:
-            _raise_django(exc)
+        face_clock = str(request.data.get("face_clock") or "").strip().lower() in {"1", "true", "yes", "on"}
+        if face_clock:
+            try:
+                result = fingerprint_service.reception_attendance_face_action(
+                    action=action,
+                    workstation_reference=target_ws_ref,
+                    actor=request.user if getattr(request.user, "is_authenticated", False) else None,
+                    request=request,
+                    idempotency_key=str(request.data.get("idempotency_key") or "").strip(),
+                    **identifiers,
+                )
+            except FacePadUnavailableError:
+                # The PAD/embedding models are unavailable: retryable 503, no attendance written.
+                raise
+            except FaceLivenessFailedError:
+                # The desk tells the person what to do next; nothing was written.
+                raise
+            except DjangoValidationError as exc:
+                _raise_django(exc)
+        else:
+            try:
+                result = fingerprint_service.reception_attendance_workstation_action(
+                    action=action,
+                    probe=probe,
+                    workstation_reference=target_ws_ref,
+                    **identifiers,
+                    actor=request.user if getattr(request.user, "is_authenticated", False) else None,
+                    manual_override_reason=manual_override_reason,
+                    classification=failure_classification,
+                    note=failure_note,
+                )
+            except DjangoValidationError as exc:
+                _raise_django(exc)
 
         return success_response(result, message=f"Reception attendance workstation {action.lower()} completed.")
 

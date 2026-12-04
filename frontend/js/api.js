@@ -1186,6 +1186,15 @@ const API = (() => {
   const submitPosOrder = (reference, payload, opts = {}) => posOrderAction(reference, "submit", payload || {}, opts);
   const updatePosOrderStatus = (reference, status, opts = {}) => posOrderAction(reference, "status", { status }, opts);
   const capturePosTender = (reference, payload, opts = {}) => posOrderAction(reference, "tenders", payload, opts);
+  /* One consolidated tender for a table's collectable, unsettled orders.
+     The server distributes it oldest-first and caps each order at its own
+     balance; over-collection is refused (cash may exceed the bill — the
+     excess is change). Nothing is printed by this call. */
+  function settleRestaurantTable(tableId, payload, opts = {}) {
+    const base = resourceEp("posRestaurantTables");
+    if (!base) throw notConfigured("posRestaurantTables");
+    return post(`${base}/${encodeURIComponent(tableId)}/settle/`, payload || {}, opts);
+  }
   /* --- Bar/restaurant unopened-item returns ------------------------------ */
   function posReturnAction(reference, action, payload, opts = {}) {
     const base = resourceEp("posOrders");
@@ -1448,7 +1457,7 @@ const API = (() => {
     noShowBooking, assignRoom, crossTypeRoomOptions, previewCrossTypeRoom,
     confirmCrossTypeRoom, recordPayment, listPayrollSalaryPayments,
     recordPayrollSalaryPayment, reversePayrollSalaryPayment, searchBookings, searchCheckout,
-    submitPosOrder, updatePosOrderStatus, capturePosTender, updatePosKitchenTicketStatus, openPosCashSession, closePosCashSession,
+    submitPosOrder, updatePosOrderStatus, capturePosTender, settleRestaurantTable, updatePosKitchenTicketStatus, openPosCashSession, closePosCashSession,
     listReturnablePosOrders, listPosOrderReturns, previewPosOrderReturn, recordPosOrderReturn, confirmPosReturnRefund,
     reviewCancellationRequest, approveCancellationRequest, rejectCancellationRequest, processCancellationRefund, closeCancellationRequest, listRefunds,
     getStaffProfile, sendReceipt, getEmailLog, listEmailLogs, getRoomTypeRooms,

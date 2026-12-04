@@ -989,6 +989,353 @@ def issue_workstation_code_for_verified_staff(
     return details
 
 
+def reception_attendance_face_action(
+    *,
+    action: str,
+    workstation_reference: str,
+    actor: User | None = None,
+    staff: User | None = None,
+    staff_id: int | None = None,
+    staff_profile_id: int | None = None,
+    identifier: str = "",
+    email: str = "",
+    employee_code: str = "",
+    request=None,
+    idempotency_key: str = "",
+) -> dict:
+    """Face-verified Reception Attendance Workstation actions.
+
+    The desk operator identifies the staff member by identifier, then the staff
+    member personally performs the liveness capture at the desk camera. The
+    one-time challenge is bound to this desk's sign-in session; the response is
+    consumed here exactly once and 1:1-verified against the person's ACTIVE
+    facial template. A verified capture IS the clock-in - the same rule the
+    fingerprint path follows - so the attendance and the workstation code are
+    minted only after the face passes, never before. No client-claimed
+    identity is trusted: the actor on the record is the resolved staff member,
+    not the operator, and the desk binding was already enforced upstream.
+
+    ``VERIFY_STATUS`` is read-only; the other actions delegate to the same
+    server authority as the fingerprint terminal (clock_attendance for
+    attendance, mint_temporary_workstation_credential for the code).
+    """
+    from ..models import AttendanceRecord
+    from ..views_face import _validate_liveness_for
+    from apps.core.exceptions import FaceLivenessFailedError, FacePadUnavailableError
+    from .staff_operations_service import clock_attendance, ensure_open_attendance_record
+    from . import face_service
+    from ..face_models import FaceTemplate
+
+    action_norm = (action or "").strip().upper()
+    if action_norm == "BREAK_START":
+        action_norm = "BREAK_STARTED"
+    elif action_norm == "BREAK_END":
+        action_norm = "BREAK_ENDED"
+    valid_actions = {"VERIFY_STATUS", "CLOCK_IN", "CLOCK_OUT", "BREAK_STARTED", "BREAK_ENDED", "ISSUE_CODE"}
+    if action_norm not in valid_actions:
+        raise ValidationError({
+            "action": "Face verification supports VERIFY_STATUS, CLOCK_IN, CLOCK_OUT, BREAK_STARTED, BREAK_ENDED and ISSUE_CODE."
+        })
+
+    client_key = str(idempotency_key or "").strip()[:128]
+    if not client_key:
+        raise ValidationError({"idempotency_key": "A client idempotency key is required for a face-verified clock action."})
+
+    resolved_staff = lookup_staff_by_identifier(
+        staff=staff,
+        staff_id=staff_id,
+        staff_profile_id=staff_profile_id,
+        identifier=identifier,
+        email=email,
+        employee_code=employee_code,
+    )
+    if resolved_staff is None:
+        presented = presented_staff_identifier(
+            staff_id=staff_id,
+            staff_profile_id=staff_profile_id,
+            identifier=identifier,
+            email=email,
+            employee_code=employee_code,
+        )
+        if not presented:
+            raise ValidationError({"staff": "Identify the staff member (email, employee code or id) to verify their face."})
+        raise ValidationError(
+            {"staff": (
+                f"No staff account matches '{presented[:80]}'. Select the staff member from "
+                "the staff search, or use their account email, STF employee code, or numeric staff id."
+            )}
+        )
+    if not resolved_staff.is_active:
+        raise PermissionDenied("This staff account is inactive and cannot clock in or receive workstation access codes.")
+    profile = getattr(resolved_staff, "staff_profile", None)
+    if profile and profile.employment_status in ("SUSPENDED", "INACTIVE", "ON_LEAVE"):
+        raise PermissionDenied(
+            f"Staff member is currently {profile.employment_status.lower().replace('_', ' ')} and is not eligible for attendance or workstation codes."
+        )
+
+    probe = None
+    if request is not None:
+        probe = request.data.get("face_probe")
+    source_key = face_service.clock_source_key(staff=resolved_staff, action=action_norm, raw_key=client_key)
+
+    # A face liveness response is always required at this desk - it is the only
+    # proof, so there is no descriptor-only fallback. The challenge is bound to
+    # this desk's sign-in session and consumed exactly once.
+    liveness = None
+    try:
+        liveness = _validate_liveness_for(
+            request,
+            staff=resolved_staff,
+            purpose="TERMINAL",
+            action=action_norm,
+            expected_descriptor=probe,
+            require=True,
+        )
+    except FacePadUnavailableError:
+        raise
+    except FaceLivenessFailedError as exc:
+        reason = getattr(exc, "liveness_reason", "") or "LIVENESS_FAILED"
+        outcome = (
+            face_service.FaceOutcome.LIVENESS_EXPIRED
+            if reason == "LIVENESS_EXPIRED"
+            else face_service.FaceOutcome.LIVENESS_FAILED
+        )
+        face_service.record_liveness_failure(staff=resolved_staff, action=action_norm, source_key=source_key, outcome=outcome)
+        log_action(
+            actor=actor or resolved_staff,
+            action="ATTENDANCE_FACE_REFUSED",
+            request=request,
+            metadata={
+                "action": action_norm,
+                "outcome": outcome,
+                "liveness_reason": reason,
+                "workstation": workstation_reference,
+            },
+        )
+        raise
+
+    liveness_verified = liveness is not None
+    liveness_method = str(liveness.get("method") or "") if liveness else ""
+    server_descriptor = liveness.get("sface_descriptor") if liveness else None
+    pad_verified = bool(liveness.get("pad_verified")) if liveness else False
+    pad_score = liveness.get("pad_score") if liveness else None
+
+    outcome, passed = face_service.verify_for_clock(
+        staff=resolved_staff,
+        actor=resolved_staff,
+        action=action_norm,
+        source_key=source_key,
+        probe=probe,
+        liveness_verified=liveness_verified,
+        liveness_method=liveness_method,
+        server_descriptor=server_descriptor,
+        pad_verified=pad_verified,
+        pad_score=pad_score,
+    )
+    if not passed:
+        from apps.core.exceptions import FaceVerificationFailedError
+
+        log_action(
+            actor=actor or resolved_staff,
+            action="ATTENDANCE_FACE_REFUSED",
+            request=request,
+            metadata={"action": action_norm, "outcome": outcome, "workstation": workstation_reference},
+        )
+        raise FaceVerificationFailedError(
+            detail=f"Facial verification did not pass ({outcome}); attendance was not recorded."
+        )
+
+    from ..face_models import FaceVerificationAttempt
+
+    attempt = FaceVerificationAttempt.objects.filter(source_key=source_key).first()
+    distance = getattr(attempt, "distance", None) if attempt else None
+
+    dept_code = staff_department_code(resolved_staff)
+    emp_code = profile.employee_code if profile else f"EMP-{resolved_staff.pk:04d}"
+    base = {
+        "action": action_norm,
+        "outcome": outcome,
+        "distance": distance,
+        "liveness_verified": liveness_verified,
+        "liveness_method": liveness_method,
+        "pad_verified": pad_verified,
+        "verification_method": "FACE",
+        "staff_id": resolved_staff.pk,
+        "staff_email": resolved_staff.email,
+        "staff_name": resolved_staff.full_name,
+        "employee_code": emp_code,
+        "role": resolved_staff.role,
+        "department": dept_code,
+        "workstation": workstation_reference,
+    }
+
+    if action_norm == "VERIFY_STATUS":
+        active_face = FaceTemplate.objects.filter(staff=resolved_staff, status=FaceTemplate.Status.ACTIVE).first()
+        pending_face = FaceTemplate.objects.filter(staff=resolved_staff, status=FaceTemplate.Status.PENDING).exists()
+        return {
+            **base,
+            "enrolled": active_face is not None,
+            "enrollment_pending": pending_face,
+            "expires_at": active_face.expires_at.isoformat() if active_face and active_face.expires_at else None,
+        }
+
+    if action_norm in ("BREAK_STARTED", "BREAK_ENDED", "CLOCK_OUT"):
+        if action_norm == "CLOCK_OUT":
+            with transaction.atomic():
+                open_att = (
+                    AttendanceRecord.objects.select_for_update()
+                    .filter(staff=resolved_staff, clock_out_at__isnull=True)
+                    .order_by("-clock_in_at")
+                    .first()
+                )
+                if open_att is None:
+                    raise ValidationError({"attendance": "Staff member does not have an active clock-in session to clock out."})
+                if open_att.status == AttendanceRecord.Status.ON_BREAK:
+                    clock_attendance(
+                        staff=resolved_staff,
+                        action="BREAK_ENDED",
+                        actor=resolved_staff,
+                        idempotency_key=f"{source_key}:break-end",
+                    )
+                revoked_count = revoke_workstation_credentials_on_clock_out(
+                    staff=resolved_staff, reason="CLOCKED_OUT"
+                )
+                record, _ = clock_attendance(
+                    staff=resolved_staff,
+                    action="CLOCK_OUT",
+                    actor=resolved_staff,
+                    idempotency_key=source_key,
+                )
+            extra = {"clock_out_at": record.clock_out_at.isoformat() if record.clock_out_at else None,
+                     "worked_minutes": record.worked_minutes,
+                     "revoked_credentials_count": revoked_count}
+        else:
+            record, _ = clock_attendance(
+                staff=resolved_staff,
+                action=action_norm,
+                actor=resolved_staff,
+                idempotency_key=source_key,
+            )
+            extra = {}
+        if record.verification_method != "FACE":
+            record.verification_method = "FACE"
+            record.save(update_fields=["verification_method", "updated_at"])
+        return {
+            **base,
+            "status": record.status,
+            "attendance_reference": record.reference,
+            "attendance_status": record.status,
+            **extra,
+        }
+
+    # CLOCK_IN and ISSUE_CODE: the face is the clock-in. The code is minted
+    # against the open record only after this point.
+    if action_norm == "ISSUE_CODE":
+        open_att, created = ensure_open_attendance_record(staff=resolved_staff, idempotency_key=source_key)
+        if open_att.status != AttendanceRecord.Status.ON_DUTY:
+            raise ValidationError({"attendance": "Staff member must be on active duty (not on break) to issue a workstation access code."})
+        cred_details = issue_workstation_code_for_verified_face(
+            staff=resolved_staff,
+            workstation_reference=workstation_reference,
+            attendance_record=open_att,
+            return_details=True,
+        )
+        return {
+            **base,
+            "status": "CODE_ISSUED",
+            "created": created,
+            "attendance_reference": open_att.reference,
+            "attendance_status": open_att.status,
+            "temporary_token": cred_details["temporary_token"],
+            "access_code": cred_details["access_code"],
+            "expires_at": cred_details["expires_at"],
+            "code_valid_until": cred_details["code_valid_until"],
+        }
+
+    # CLOCK_IN
+    from .staff_operations_service import ensure_open_attendance_record as _ensure
+
+    open_att, created = _ensure(staff=resolved_staff, idempotency_key=source_key)
+    cred_details = issue_workstation_code_for_verified_face(
+        staff=resolved_staff,
+        workstation_reference=workstation_reference,
+        attendance_record=open_att,
+        return_details=True,
+    )
+    record = open_att
+    if not record.verification_method:
+        record.verification_method = "FACE"
+        record.save(update_fields=["verification_method", "updated_at"])
+    return {
+        **base,
+        "status": "CLOCKED_IN",
+        "created": created,
+        "attendance_reference": open_att.reference,
+        "attendance_status": open_att.status,
+        "clock_in_at": open_att.clock_in_at.isoformat() if open_att.clock_in_at else None,
+        "temporary_token": cred_details["temporary_token"],
+        "access_code": cred_details["access_code"],
+        "expires_at": cred_details["expires_at"],
+        "code_valid_until": cred_details["code_valid_until"],
+    }
+
+
+def issue_workstation_code_for_verified_face(
+    *,
+    staff: User,
+    workstation_reference: str,
+    attendance_record=None,
+    issue_numeric_code: bool = True,
+    return_details: bool = True,
+) -> dict:
+    """Mint the workstation credential after a face verification that ALREADY happened.
+
+    Mirrors ``issue_workstation_code_for_verified_staff`` for the face path:
+    the caller (the reception attendance workstation) verified the person in
+    this request — a one-time liveness challenge bound to the desk session and
+    a 1:1 match against the ACTIVE facial template. Nothing is captured or
+    scored here; the ACTIVE-template re-check is defence in depth so the mint
+    can never succeed for an unenrolled or revoked person. The open attendance
+    record is reused or opened (never duplicated) and the minted code stays
+    bound to that record, so clock-out still expires it.
+    """
+    from ..face_models import FaceTemplate
+
+    if not staff or not staff.is_active:
+        raise PermissionDenied("Inactive staff accounts cannot receive workstation credentials.")
+    active_face = FaceTemplate.objects.filter(staff=staff, status=FaceTemplate.Status.ACTIVE).first()
+    if active_face is None:
+        raise PermissionDenied("Staff member does not have an active approved facial enrollment.")
+    profile = getattr(staff, "staff_profile", None)
+    if profile and profile.employment_status in ("SUSPENDED", "INACTIVE", "ON_LEAVE"):
+        raise PermissionDenied(
+            f"Staff member is currently {profile.employment_status.lower().replace('_', ' ')} and cannot receive workstation credentials."
+        )
+
+    from .staff_operations_service import ensure_open_attendance_record
+
+    created = None
+    if attendance_record is None:
+        attendance_record, created = ensure_open_attendance_record(
+            staff=staff,
+            idempotency_key=f"face-ws-code:{staff.pk}:{secrets.token_hex(6)}",
+        )
+    details = mint_temporary_workstation_credential(
+        staff=staff,
+        workstation_reference=workstation_reference,
+        attendance_record=attendance_record,
+        issue_numeric_code=issue_numeric_code,
+        issued_by=staff,
+        mode="FACE",
+    )
+    if created is not None:
+        details["attendance_created"] = created
+    details["attendance_reference"] = attendance_record.reference if attendance_record else None
+    if return_details:
+        return details
+    return details["temporary_token"], details["expires_at"]
+
+
 def record_failed_attempt(
     *,
     staff: User,

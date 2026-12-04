@@ -363,6 +363,7 @@
       :item.kind==='audio'?'Audio file':'No inline preview for this file';
     thumb.replaceChildren(box);
   }
+  var mediaLoadOk=true;
   function renderMedia(){
     var target=$('media-list');if(!target)return;
     releaseBlobs();
@@ -388,7 +389,12 @@
     });
     target.replaceChildren();
     if(count)count.textContent=rows.length?(rows.length+' file'+(rows.length===1?'':'s')+' in this room'):'';
-    if(empty)empty.textContent=rows.length?'':'No files in this room yet. Choose files above and press “Upload selected files”.';
+    /* An empty list is a fact only when the server actually answered. Saying
+       “No files in this room yet” after a failed read told operators their
+       gallery had been emptied — the records were fine, the read was not. */
+    if(empty)empty.textContent=rows.length?'':(mediaLoadOk
+      ?'No files in this room yet. Choose files above and press “Upload selected files”.'
+      :'The media list could not be loaded from the server (see the status line above) — the existing records are unchanged. Press “Refresh status” to retry.');
     rows.forEach(function(item){
       var card=document.createElement('article');
       card.className='media-card';
@@ -572,7 +578,8 @@
     var results=await Promise.allSettled([api('manage/rooms/'),api('manage/media/'),api('manage/settings/')]);
     var failures=[];
     if(results[0].status==='fulfilled')rooms=results[0].value;else failures.push('rooms: '+reason(results[0]));
-    if(results[1].status==='fulfilled')media=results[1].value;else failures.push('media: '+reason(results[1]));
+    mediaLoadOk=results[1].status==='fulfilled';
+    if(mediaLoadOk)media=results[1].value;else failures.push('media: '+reason(results[1]));
     if(results[2].status==='fulfilled')settings=results[2].value;else failures.push('settings: '+reason(results[2]));
     /* Report BEFORE rendering: a missing collection can make a renderer throw,
        and an exception here must not swallow the explanation of why. */
@@ -748,7 +755,7 @@
       catch(le){throw new Error(le&&le.name==='AbortError'?'Sign-in timed out after 30 seconds. Check the connection and try again.':'Could not reach the server. Check the connection and try again.');}
       finally{if(lt)clearTimeout(lt);}
       var res=lres;var obj=await res.json();if(!res.ok||!obj.data||!obj.data.tokens)throw new Error(obj.message||'Sign-in failed.');token=obj.data.tokens.access;sessionStorage.setItem(ownKey,token);$('password').value='';await load();$('login-message').textContent='';}catch(err){token='';sessionStorage.removeItem(ownKey);$('login-message').textContent=(err&&err.message)||'Sign-in failed.';}finally{busy(submit,false);}};
-  $('signout').onclick=function(){sessionStorage.removeItem(ownKey);token='';$('admin').hidden=true;$('login-panel').hidden=false;$('login-message').textContent='Gallery session closed. Other hotel sessions are unchanged.';};
+  $('signout').onclick=function(){releaseBlobs();previewMediaId=null;sessionStorage.removeItem(ownKey);token='';rooms=[];media=[];settings={};$('admin').hidden=true;$('login-panel').hidden=false;$('password').value='';$('login-message').textContent='Gallery session closed. Other hotel sessions are unchanged.';};
   async function offlineStatus(){var status=await JoneOffline.status();$('offline-status').textContent=status.ready?'Ready for offline: '+status.count+' selected files saved on this device.':status.reason;if(navigator.storage&&navigator.storage.estimate){var q=await navigator.storage.estimate();$('quota').textContent='Storage used: '+Math.round((q.usage||0)/1048576)+' MB; estimated quota: '+Math.round((q.quota||0)/1048576)+' MB.';}}
   $('refresh-offline').onclick=async function(){try{currentCatalog=await JoneOffline.freshCatalog();var box=$('offline-choices');box.replaceChildren();currentCatalog.data.rooms.forEach(function(room){var group=document.createElement('fieldset'),legend=document.createElement('legend');legend.textContent='ROOM '+room.number;group.appendChild(legend);var label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.className='offline-room';check.value=room.id;check.checked=true;label.append(check,document.createTextNode(' Room images'));group.appendChild(label);room.media.filter(function(m){return m.kind==='video';}).forEach(function(m,i){var l=document.createElement('label'),v=document.createElement('input');v.type='checkbox';v.className='offline-video';v.value=m.id;l.append(v,document.createTextNode(' Video '+(i+1)));group.appendChild(l);});box.appendChild(group);});await offlineStatus();}catch(e){$('offline-status').textContent=e.message;}};
   $('sync').onclick=async function(){if(!currentCatalog){$('offline-status').textContent='Refresh selections first.';return;}this.disabled=true;try{try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(function(){});}catch(_){}var rooms=Array.from(document.querySelectorAll('.offline-room:checked')).map(function(x){return x.value;}),videos=Array.from(document.querySelectorAll('.offline-video:checked')).map(function(x){return x.value;});await JoneOffline.sync(currentCatalog,rooms,videos,function(done,total,failures){$('offline-status').textContent='Synchronizing '+done+' / '+total+' files; failures: '+failures.length;});await offlineStatus();}catch(e){$('offline-status').textContent='Not ready: '+e.message;}finally{this.disabled=false;}};

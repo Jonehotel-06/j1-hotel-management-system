@@ -280,6 +280,7 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
   var draftBook=null,activeDraft=null,restoringDraft=false,submittingDraft=false,pendingCategory="";
   var state={page:1,menu:[],itemsById:{},cart:[],selectedStay:null,orderKey:newKey(),orderKeyContent:"",drawer:null,menuArea:null,menuRequest:0,restaurantTables:[],tableSessions:[],selectedTableSession:null,openTableSessionKey:newKey(),serviceRequestReference:serviceRequestReference,serviceRequest:null,
     returnsPage:1,returnableOrders:[],returns:[],returnKey:newKey(),
+    outstandingTable:null,outstandingTableOrders:[],lastSettlement:null,settleKey:newKey(),
     categoryPage:1,itemPage:1,categories:[],menuItems:[],categoryKey:newKey()};
 
   function saveActiveDraft(){
@@ -624,6 +625,8 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
     try{
       var res=await window.API.list('posOrders',{table_id:tableId,outstanding:1,include_lines:1,page_size:100});
       var orders=listItems(res);
+      state.outstandingTable={tableId:tableId,tableCode:tableCode||'',tableName:tableName||''};
+      state.outstandingTableOrders=orders;
       if(!orders.length){
         panel.innerHTML='<div class="empty-state"><h3>'+JONE.esc(tableCode||('Table #'+tableId))+(tableName?' · '+JONE.esc(tableName):'')+'</h3><p>No unsettled or in-progress orders for this table.</p></div>';
         return;
@@ -636,10 +639,20 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
         totalOrdered+=Number(o.net_total!=null?o.net_total:(o.total_amount||0));
         totalBalance+=Number(o.outstanding_balance!=null?o.outstanding_balance:Math.max(0,Number(o.total_amount||0)-Number(o.amount_paid||0)));
       });
+      var collectableOrders=orders.filter(function(o){return collectableOutstanding(o)>0;});
+      var collectableCurrency=(collectableOrders[0]&&collectableOrders[0].currency)||'NGN';
+      var collectableTotal=collectableOrders.reduce(function(sum,o){return sum+collectableOutstanding(o);},0);
+      var settleButton=(canTender()&&collectableTotal>0)
+        ?'<button type="button" class="btn btn-sm btn-accent" data-pos-settle-table="'+JONE.esc(tableId)+'">Collect all · '+JONE.esc(money(collectableTotal,collectableCurrency))+'</button>'
+        :'';
+      var lastSettlement=state.lastSettlement&&state.lastSettlement.settlement;
+      var printLastButton=(lastSettlement&&String(lastSettlement.table_id)===String(tableId)&&lastSettlement.fully_settled)
+        ?'<button type="button" class="btn btn-sm btn-outline" data-pos-print-settlement="'+JONE.esc(tableId)+'">Print combined receipt</button>'
+        :'';
       var header='<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;margin-bottom:.65rem;">'
         +'<div><strong>'+JONE.esc(tableCode||('Table #'+tableId))+(tableName?' · '+JONE.esc(tableName):'')+' — Outstanding Orders</strong>'
         +'<div class="caption">'+orders.length+' order(s) · '+totalItems+' item(s) · '+JONE.esc(money(totalOrdered,'NGN'))+' total · <strong>'+JONE.esc(money(totalBalance,'NGN'))+' unpaid</strong></div></div>'
-        +'<button type="button" class="btn btn-sm btn-outline" data-pos-refresh-table-outstanding="'+JONE.esc(tableId)+'">Refresh</button></div>';
+        +'<div class="pos-action-stack" style="flex-direction:row;align-items:center;gap:.4rem;"><button type="button" class="btn btn-sm btn-outline" data-pos-refresh-table-outstanding="'+JONE.esc(tableId)+'">Refresh</button>'+settleButton+printLastButton+'</div></div>';
       var cards=orders.map(function(o){
         var lines=Array.isArray(o.lines)?o.lines:[];
         var paid=Number(o.amount_paid||0);
@@ -659,6 +672,161 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
       panel.innerHTML='<div class="field-error">Could not load outstanding orders: '+JONE.esc((err&&err.message)||'Refresh and try again.')+'</div>';
     }
   }
+  /* ======================================================================
+     CONSOLIDATED TABLE SETTLEMENT (one call, one payment)
+     The outstanding panel lists every order still owing on the table. "Collect
+     all" posts ONE tender that the server distributes over the collectable
+     (delivered and charged, non-folio) orders, oldest first, capping each at
+     its own balance. Over-collection is refused; cash may exceed the bill and
+     the difference comes back as change. The endpoint never prints: the
+     combined receipt is built from the server's settlement record and prints
+     only when the operator explicitly asks for it, after the payment.
+     ====================================================================== */
+  function collectableOutstanding(order){
+    if(!order)return 0;
+    if(String(order.mode||"")==="ROOM_SERVICE")return 0;
+    if(String(order.status||"")!=="DELIVERED")return 0;
+    if(order.settlement_action_available===false)return 0;
+    var value=Number(order.outstanding_balance!=null?order.outstanding_balance:Math.max(0,Number(order.net_total!=null?order.net_total:order.total_amount||0)-Number(order.amount_paid||0)));
+    return isFinite(value)?value:0;
+  }
+  function methodLabel(method){
+    return {CASH:"Cash",CARD:"Card / POS terminal",BANK_TRANSFER:"Bank transfer"}[String(method||"")]||String(method||"");
+  }
+  async function settleTableOutstanding(){
+    await loadDrawer();
+    var ctx=state.outstandingTable,orders=state.outstandingTableOrders||[];
+    if(!ctx){JONE.ui.toast("Select a table and load its outstanding orders first.","warning");return;}
+    var collectable=orders.filter(function(o){return collectableOutstanding(o)>0;});
+    var total=collectable.reduce(function(sum,o){return sum+collectableOutstanding(o);},0);
+    total=Math.round(total*100)/100;
+    if(total<=0){JONE.ui.toast("Nothing on this table can be collected yet. Deliver and charge the orders first.","warning");return;}
+    var currency=(collectable[0]&&collectable[0].currency)||"NGN";
+    var prefilled=total.toFixed(2);
+    var roomServiceCount=orders.filter(function(o){return String(o.mode||"")==="ROOM_SERVICE";}).length;
+    var notChargedCount=orders.filter(function(o){return String(o.mode||"")!=="ROOM_SERVICE"&&String(o.status||"")!=="DELIVERED";}).length;
+    state.settleKey=newKey();
+    var tenderOptions=[{value:"CARD",label:"Card / POS terminal"},{value:"BANK_TRANSFER",label:"Bank transfer"}];
+    if(canOpenCash())tenderOptions.unshift({value:"CASH",label:"Cash"});
+    var fields=[
+      {name:"method",label:"Method",type:"select",required:true,options:tenderOptions},
+      {name:"amount",label:"Amount ("+currency+")",type:"number",step:"0.01",min:"0.01",required:true,value:prefilled,help:"Prefilled with the combined outstanding balance of the "+collectable.length+" delivered order(s). The server refuses anything above the balance; cash may exceed it and the excess is returned as change."},
+      {name:"external_reference",label:"Terminal / transfer reference",type:"text",placeholder:"Optional for cash"},
+    ];
+    if(canOpenCash())fields.push({name:"cash_session_reference",label:"Cash-session reference",type:"text",value:(state.drawer&&state.drawer.reference)||"",help:"Required for cash. Your open drawer is prefilled when available."});
+    fields.push({name:"notes",label:"Notes",type:"textarea",rows:2});
+    var summaryHtml='<div class="pos-summary" data-pos-settle-summary style="display:block;margin-bottom:.9rem;"><strong style="display:block;margin-bottom:.35rem;">Table '+JONE.esc(ctx.tableCode||('#'+ctx.tableId))+(ctx.tableName?' · '+JONE.esc(ctx.tableName):'')+'</strong>'
+      +'<div style="display:flex;justify-content:space-between;gap:1rem;"><span class="caption">Delivered &amp; charged orders</span><span>'+collectable.length+' · <strong>'+JONE.esc(money(total,currency))+'</strong></span></div>'
+      +(notChargedCount>0?'<div style="display:flex;justify-content:space-between;gap:1rem;"><span class="caption">Not delivered / charged yet (not collected)</span><span>'+notChargedCount+'</span></div>':'')
+      +(roomServiceCount>0?'<div style="display:flex;justify-content:space-between;gap:1rem;"><span class="caption">Room-service (settled on the folio)</span><span>'+roomServiceCount+'</span></div>':'')
+      +'<p class="caption" style="margin:.45rem 0 0;">One payment is distributed oldest-first. Previous payments are kept. Printing the combined receipt is a separate step, after payment.</p></div>';
+    var result=await JONE.dashboard.formModal({title:"Settle table "+JONE.esc(ctx.tableCode||('#'+ctx.tableId)),submitText:"Capture all",wide:true,fields:fields,
+      onRender:function(panel){var head=panel.querySelector(".modal-head");if(head&&head.insertAdjacentHTML)head.insertAdjacentHTML("afterend",summaryHtml);},
+      onSubmit:async function(values){
+        var amount=Number(values.amount);
+        if(!isFinite(amount)||amount<=0)throw new Error("Enter an amount greater than zero.");
+        if(values.method!=="CASH"&&amount>total+0.009)throw new Error("Amount exceeds the combined outstanding balance of "+money(total,currency)+". Collect at most the remaining balance.");
+        if(values.method==="CASH"&&!String(values.cash_session_reference||"").trim())throw new Error("Cash settlement needs your open cash-session reference. Open a drawer first.");
+        if(values.method!=="CASH")values.cash_session_reference="";
+        var response=await window.API.settleRestaurantTable(ctx.tableId,{
+          method:values.method,
+          amount:amount.toFixed(2),
+          currency:currency,
+          // The combined balance this screen displayed; the server refuses a
+          // stale figure instead of collecting over another cashier's payment.
+          expected_outstanding:prefilled,
+          idempotency_key:state.settleKey,
+          cash_session_reference:values.cash_session_reference||"",
+          external_reference:values.external_reference||"",
+          notes:values.notes||""
+        });
+        state.settleKey=newKey();
+        return (response&&response.data)||{};
+      }});
+    if(!result)return;
+    var settlement=result;
+    state.lastSettlement={settlement:settlement};
+    var message=settlement.fully_settled
+      ?("Settlement "+settlement.settlement_reference+" recorded. Table "+(ctx.tableCode||('#'+ctx.tableId))+" is fully settled.")
+      :("Settlement "+settlement.settlement_reference+" recorded. Balance due: "+money(settlement.balance_after,settlement.currency)+".");
+    if(Number(settlement.change||0)>0)message+=" Return "+money(settlement.change,settlement.currency)+" change to the guest.";
+    JONE.ui.toast(message,"success");
+    loadOrders(true);loadDrawer();loadRestaurantSessions(true);loadRestaurantTables(true);
+    loadTableOutstandingOrders(ctx.tableId,ctx.tableCode,ctx.tableName);
+    showSettlementReceipt(settlement);
+  }
+  function showSettlementReceipt(settlement){
+    var body=JONE.el("div",{});
+    body.innerHTML='<div class="pos-summary" data-pos-settle-receipt style="display:block;"><strong>'+JONE.esc(settlement.settlement_reference||"Settlement")+'</strong>'
+      +'<p class="caption">'+JONE.esc(money(settlement.applied_total,settlement.currency))+' applied · '+(settlement.fully_settled?'Table fully settled':'Balance due '+JONE.esc(money(settlement.balance_after,settlement.currency)))+'</p>'
+      +(Number(settlement.change||0)>0?'<p class="caption">Return <strong>'+JONE.esc(money(settlement.change,settlement.currency))+'</strong> change to the guest.</p>':'')
+      +'<ul>'+(settlement.orders||[]).map(function(o){return '<li>'+JONE.esc(o.reference)+' · applied '+JONE.esc(money(o.amount_applied,settlement.currency))+(Number(o.amount_applied||0)>0?'':' · not collected')+'</li>';}).join("")+'</ul>'
+      +((settlement.skipped||[]).length?'<p class="caption">Not collected: '+settlement.skipped.map(function(s){return JONE.esc(s.reference+' ('+s.reason+')');}).join("; ")+'</p>':'')
+      +'</div>';
+    var printBtn=JONE.el("button",{class:"btn btn-sm btn-accent",type:"button"});
+    printBtn.innerHTML='<span data-icon="printer" data-size="15"></span> Print combined receipt';
+    printBtn.addEventListener("click",function(){
+      var current=(state.lastSettlement&&state.lastSettlement.settlement)||settlement;
+      printSettlementReceipt(current);
+    });
+    var closeBtn=JONE.el("button",{class:"btn btn-sm btn-outline",type:"button",textContent:"Close"});
+    JONE.ui.modal.open({title:"Table settled · "+JONE.esc(settlement.settlement_reference||""),body:body,size:"modal-lg",footer:JONE.el("div",{},printBtn,closeBtn)});
+    JONE.icons.inject(body);
+  }
+  async function printSettlementReceipt(settlement){
+    if(!window.JONE||!JONE.ThermalReceipt){JONE.ui.toast("Thermal receipt module unavailable.","error");return;}
+    if(!settlement||!settlement.settlement_reference){JONE.ui.toast("No settlement to print.","warning");return;}
+    var widthResult=await JONE.dashboard.formModal({title:"Combined receipt · "+JONE.esc(settlement.settlement_reference),submitText:"Print",fields:[{name:"width",label:"Paper width",type:"select",required:true,value:JONE.ThermalReceipt.getWidth(),options:[{value:"80",label:"80 mm thermal roll"},{value:"58",label:"58 mm thermal roll"}]}],onSubmit:async function(values){JONE.ThermalReceipt.setWidth(values.width);return{message:"Preparing receipt…"};}});
+    if(!widthResult)return;
+    var width=JONE.ThermalReceipt.getWidth();
+    // Re-read the settled orders for fresh line items. The money figures stay
+    // exactly what the server recorded for the settlement; nothing is computed
+    // on the browser side for the receipt.
+    var refs=(settlement.orders||[]).map(function(o){return o.reference;});
+    var orders=[];
+    try{orders=await Promise.all(refs.map(function(ref){return window.API.getOne("posOrders",ref).then(function(res){return (res&&res.data)||{};});}));}
+    catch(err){JONE.ui.toast((err&&err.message)||"Could not re-read the settled orders for the receipt.","error");return;}
+    JONE.ThermalReceipt.print(settlementReceiptPayload(settlement,orders),{width:width});
+  }
+  function settlementReceiptPayload(settlement,orders){
+    var currency=settlement.currency||"NGN";
+    var items=[],subtotal=0,discount=0,tax=0,total=0;
+    (orders||[]).forEach(function(o){
+      (o.lines||[]).forEach(function(line){
+        var modifiers=(line.modifiers_snapshot&&line.modifiers_snapshot.length)?" ("+line.modifiers_snapshot.map(function(m){return m.name;}).join(", ")+")":"";
+        items.push({name:"["+(o.reference||"")+"] "+(line.item_name||"Item")+modifiers,quantity:line.quantity,unit_price:line.unit_price,line_total:line.line_total});
+      });
+      subtotal+=Number(o.subtotal||0);
+      discount+=Number(o.discount_amount||0);
+      tax+=Number(o.tax_amount||0);
+      total+=Number(o.net_total!=null?o.net_total:o.total_amount||0);
+    });
+    var previouslyPaid=Number(settlement.previously_paid_total||0);
+    var paidNow=Number(settlement.applied_total||0);
+    var balanceDue=Number(settlement.balance_after||0);
+    return {
+      hotel:{name:"J-ONE HOTEL & LODGE",address:"Plot 566 Mgbowo Street, off Ezike Street, Enugu State",phone:"+234 803 211 2874"},
+      reference:settlement.settlement_reference,
+      issued_at:new Date().toISOString(),
+      staff_label:"Cashier",
+      staff_name:settlement.staff_name||"",
+      workstation:(window.APP_CONFIG&&window.APP_CONFIG.STORAGE&&window.APP_CONFIG.STORAGE.TERMINAL&&window.localStorage.getItem(window.APP_CONFIG.STORAGE.TERMINAL))||"",
+      mode:"Table "+(settlement.table_code||""),
+      items:items,
+      subtotal:subtotal.toFixed(2),
+      discount:discount.toFixed(2),
+      tax:tax.toFixed(2),
+      total:total.toFixed(2),
+      paid:paidNow.toFixed(2),
+      change:Number(settlement.change||0).toFixed(2),
+      balance_due:balanceDue.toFixed(2),
+      payment_method:methodLabel(settlement.method),
+      payment_reference:settlement.settlement_reference,
+      settlement_basis:"Previously paid "+money(previouslyPaid,currency)+" · Paid now "+money(paidNow,currency)+" by "+methodLabel(settlement.method),
+      note:"Table "+(settlement.table_code||"—")+" · covers orders "+(settlement.orders||[]).map(function(o){return o.reference;}).join(", ")
+    };
+  }
+
   async function loadRestaurantTables(silent){
     if(!hasCapability('restaurant.order.manage',['admin','manager','general_manager','restaurant_manager','waiter']))return true;
     var select=document.getElementById('pos-open-table');if(select&&!silent)select.innerHTML='<option value="">Loading tables…</option>';
@@ -1264,6 +1432,15 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
   document.getElementById("pos-open-covers").addEventListener("input",function(){state.openTableSessionKey=newKey();});
   document.getElementById("pos-table-session").addEventListener("change",function(){selectRestaurantTableSession(this.value);});
   document.querySelector("[data-pos-table-sessions]").addEventListener("click",function(event){var close=event.target.closest("[data-pos-close-table-session]");var select=event.target.closest("[data-pos-select-table-session]");var transfer=event.target.closest("[data-pos-transfer-table-session]");if(close)closeRestaurantTableSession(close.getAttribute("data-pos-close-table-session"),close);else if(transfer)transferRestaurantTableSession(transfer.getAttribute("data-pos-transfer-table-session"),transfer);else if(select)selectRestaurantTableSession(select.getAttribute("data-pos-select-table-session"));});
+  var tableOutstandingPanel=document.querySelector("[data-pos-table-outstanding]");
+  if(tableOutstandingPanel)tableOutstandingPanel.addEventListener("click",function(event){
+    var refresh=event.target.closest("[data-pos-refresh-table-outstanding]");
+    var settle=event.target.closest("[data-pos-settle-table]");
+    var printLast=event.target.closest("[data-pos-print-settlement]");
+    if(refresh){var ctx=state.outstandingTable;if(ctx)loadTableOutstandingOrders(ctx.tableId,ctx.tableCode,ctx.tableName);return;}
+    if(settle){settleTableOutstanding();return;}
+    if(printLast){var last=state.lastSettlement&&state.lastSettlement.settlement;if(last)printSettlementReceipt(last);return;}
+  });
   document.querySelector("[data-pos-restaurant-table-register]").addEventListener("click",function(event){var button=event.target.closest("[data-pos-edit-restaurant-table]");if(button)editRestaurantTable(button.getAttribute("data-pos-edit-restaurant-table"));});
   kitchen.addEventListener("click",function(event){var button=event.target.closest("[data-pos-ticket-status]");if(button)advanceTicket(button.getAttribute("data-pos-ticket-status"),button.getAttribute("data-pos-ticket-target"),button);});
   document.querySelector("[data-pos-refresh-drawer]").addEventListener("click",loadDrawer);

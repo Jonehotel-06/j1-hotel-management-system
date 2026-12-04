@@ -89,7 +89,7 @@ def _methods_payload(user, *, can_set_method: bool = True) -> dict:
     }
 
 
-def _validate_liveness_for(request, *, staff, purpose: str, action: str = "", expected_descriptor=None):
+def _validate_liveness_for(request, *, staff, purpose: str, action: str = "", expected_descriptor=None, require=None):
     """Validate the browser's one-time challenge when one is present/required.
 
     The server never accepts a client-supplied "liveness passed" boolean. The
@@ -97,7 +97,8 @@ def _validate_liveness_for(request, *, staff, purpose: str, action: str = "", ex
     challenge bound to this user and this request's auth token.
     """
     payload = request.data.get("face_liveness") if hasattr(request.data, "get") else None
-    if payload is None and not face_service.liveness_required():
+    must = face_service.liveness_required() if require is None else bool(require)
+    if payload is None and not must:
         return None
     try:
         liveness = face_service.validate_liveness_response(
@@ -350,17 +351,75 @@ class FaceLivenessChallengeView(APIView):
         action = str(request.data.get("action") or "").strip().upper()[:24]
         target = request.user
         staff_id = request.data.get("staff_id")
-        if staff_id not in (None, "", 0, "0"):
+        identifier = str(request.data.get("identifier") or request.data.get("staff_identifier") or "").strip()
+        employee_code = str(request.data.get("employee_code") or request.data.get("staff_employee_code") or "").strip()
+        email = str(request.data.get("email") or request.data.get("staff_email") or "").strip()
+        staff_id_presented = staff_id not in (None, "", 0, "0")
+
+        def desk_route_allowed():
+            try:
+                from rest_framework.exceptions import PermissionDenied as RestPermissionDenied
+
+                from .views_biometrics import _resolve_reception_terminal
+
+                _resolve_reception_terminal(request)
+                return True
+            except RestPermissionDenied:
+                return False
+
+        def other_staff_allowed(for_purpose):
+            # A management-enrolled Receptionist Desktop may issue a face-clock
+            # challenge for the staff member standing at the desk. The desk
+            # route is authenticated, pinned to the front-desk workstation and
+            # audited; it grants nothing beyond running the liveness capture
+            # the colleague personally performs at the desk.
+            if has_capability(request.user, "attendance.manage"):
+                return True
+            if for_purpose == "TERMINAL":
+                return desk_route_allowed()
+            return False
+
+        if staff_id_presented:
             try:
                 staff_id = int(staff_id)
             except (TypeError, ValueError):
                 raise ValidationError({"staff_id": "Invalid staff id."})
             if staff_id != request.user.pk:
-                if not has_capability(request.user, "attendance.manage"):
+                if not other_staff_allowed(purpose):
                     raise PermissionDenied(
                         "Requesting a facial challenge for another staff member requires attendance management rights."
                     )
                 target = get_object_or_404(User, pk=staff_id)
+        elif purpose == "TERMINAL" and (identifier or employee_code or email):
+            # The desk identifies the person by identifier rather than a
+            # database id: the server resolves it exactly once, here, and the
+            # challenge binds that person to this desk's sign-in session.
+            if not other_staff_allowed(purpose):
+                raise PermissionDenied(
+                    "Requesting a facial challenge for another staff member requires attendance management rights."
+                )
+            from .services import fingerprint_service
+
+            resolved = fingerprint_service.lookup_staff_by_identifier(
+                identifier=identifier, email=email, employee_code=employee_code,
+            )
+            if resolved is None:
+                presented = (identifier or employee_code or email)[:80]
+                raise ValidationError(
+                    {"staff": (
+                        f"No staff account matches '{presented}'. Select the staff member from "
+                        "the staff search, or use their account email, STF employee code, or numeric staff id."
+                    )}
+                )
+            target = resolved
+        elif (identifier or employee_code or email) and purpose != "TERMINAL":
+            # Personal challenges bind to the signed-in account. Silently
+            # ignoring a presented identifier would issue the challenge for
+            # the wrong person, so it is refused loudly instead. The
+            # Reception Terminal challenge is the only desk-identified path.
+            raise ValidationError(
+                {"staff": "Identifiers may only name another staff member for the Reception Terminal face capture. Personal facial checks always bind to the signed-in account."}
+            )
         if purpose not in {"ENROLL", "CLOCK", "TERMINAL"}:
             raise ValidationError({"purpose": "Choose ENROLL, CLOCK or TERMINAL."})
         if purpose == "CLOCK" and not face_service.face_verification_required():
