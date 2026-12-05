@@ -64,6 +64,19 @@
     $('[data-mart-recovery]').hidden=!pending;
     $('[data-mart-recover]').disabled=busy;
   }
+  /* A room charge is settled on the guest's FOLIO, not at the till. The server
+     sends the folio settlement state (single source of truth), so this note
+     never claims money is owed when the guest has already paid — the defect
+     that made a paid Mini Mart item keep appearing as uncollected. */
+  function folioNote(s){
+    var state=String(s.folio_settlement_state||'').toUpperCase();
+    var outstanding=Number(s.folio_outstanding!=null?s.folio_outstanding:s.outstanding_balance||0);
+    var money0=JONE.formatNaira(outstanding);
+    if(state==='SETTLED') return 'Charged to the guest folio and SETTLED — nothing is outstanding on this sale.';
+    if(state==='PARTIALLY_SETTLED') return 'Charged to the guest folio. '+money0+' of this sale is still outstanding on the folio (part payment received).';
+    if(state==='OUTSTANDING') return 'Charged to the guest folio. '+money0+' is still outstanding and is collected with the guest\u2019s bill, not at the till. Record cash and transfer separately only if the guest pays now.';
+    return 'Charged to the guest folio. Folio payments are recorded on the guest bill, not against this order. Check the current bill before collecting.';
+  }
   function submitLabel(method) {
     const labels={CASH:'Confirm cash received & complete sale',CARD:'Confirm POS payment & complete sale',
                   BANK_TRANSFER:'Confirm transfer received & complete sale',PAYSTACK:'Verify Paystack payment & complete sale',
@@ -236,14 +249,16 @@
     try {
       const data=S.unwrap(await API.get(path+'sales/?'+params)), summary=data.summary;
       $('[data-mart-summary]').textContent=summary.transactions+' transactions · '+summary.items_sold+' items · '+money(summary.total_sales)+' total sales. Best selling: '+(summary.best_selling.map(p=>p.name+' ('+p.quantity+')').join(', ') || 'None')+'. Low stock: '+(summary.low_stock.map(p=>p.name).join(', ') || 'None');
-      box.innerHTML=data.results.length?data.results.map(s=>'<details><summary><strong>'+esc(s.reference)+'</strong> · '+esc(JONE.formatDateTime(s.created_at))+' · '+esc(s.guest_name)+' · '+money(s.total)+' · '+esc(s.payment_status)+'</summary><p>'+esc(s.customer_type)+' · Room '+esc(s.room_number || '—')+' · '+esc(s.booking_reference || 'No booking')+' · '+esc(s.payment_method)+' · Staff: '+esc(s.staff_name)+'</p>'+s.lines.map(l=>'<p>'+esc(l.name)+' × '+l.quantity+' @ '+money(l.price)+' = '+money(l.total)+'</p>').join('')+(s.payment_method==='ROOM_CHARGE' && s.booking_reference ? '<p class="caption">Charged to the guest folio. Folio payments are not attributed to individual Mini Mart orders; check the current bill before collecting. Record cash and transfer separately.</p><a class="btn btn-sm btn-outline" href="check-out.html?ref='+encodeURIComponent(s.booking_reference)+'">View guest folio / record payment</a>' : '')+'</details>').join(''):'<p class="text-muted">No Mini Mart sales match these filters.</p>';
+      box.innerHTML=data.results.length?data.results.map(s=>'<details><summary><strong>'+esc(s.reference)+'</strong> · '+esc(JONE.formatDateTime(s.created_at))+' · '+esc(s.guest_name)+' · '+money(s.total)+' · '+esc(s.payment_status)+'</summary><p>'+esc(s.customer_type)+' · Room '+esc(s.room_number || '—')+' · '+esc(s.booking_reference || 'No booking')+' · '+esc(s.payment_method)+' · Staff: '+esc(s.staff_name)+'</p>'+s.lines.map(l=>'<p>'+esc(l.name)+' × '+l.quantity+' @ '+money(l.price)+' = '+money(l.total)+'</p>').join('')+(s.payment_method==='ROOM_CHARGE' && s.booking_reference ? '<p class="caption">'+folioNote(s)+'</p><a class="btn btn-sm btn-outline" href="check-out.html?ref='+encodeURIComponent(s.booking_reference)+'">View guest folio / record payment</a>' : '')+'</details>').join(''):'<p class="text-muted">No Mini Mart sales match these filters.</p>';
       $('[data-mart-page]').textContent='Page '+page+' · '+data.count+' sales';$('[data-mart-prev]').disabled=page<=1;$('[data-mart-next]').disabled=!data.has_next;
     } catch(err) {box.innerHTML=S.error(err);}
   }
   function init() {
     try {pending=JSON.parse(sessionStorage.getItem(pendingSlot));} catch(_) {}
     if (pending) (pending.lines || []).forEach(l=>cart[l.product_id]=l.quantity);
-    S.guests($('[data-mart-checkout]'));
+    /* scope:'inhouse' (issue 4) — only a checked-in guest with a live stay can
+       be charged to a room, so the picker never offers anyone else. */
+    S.guests($('[data-mart-checkout]'), {scope:'inhouse'});
     $('#mart-search').addEventListener('input',()=>{renderProducts();clearTimeout(searchTimer);searchTimer=setTimeout(refresh,250);});
     $('#mart-category').addEventListener('change',()=>{renderProducts();refresh();});
     $('[data-mart-products]').addEventListener('click',e=>{const b=e.target.closest('[data-add]');if(b)setQuantity(b.dataset.add,(cart[b.dataset.add] || 0)+1);});

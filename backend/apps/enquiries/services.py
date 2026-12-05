@@ -644,3 +644,247 @@ def processed_refund_total_for_booking(booking):
 # Backwards/semantic alias used by the payments service.
 def sync_refund_summary(enquiry: Enquiry):
     return refresh_refund_summary(enquiry)
+
+
+# ---------------------------------------------------------------------------
+# Staff email replies to a guest enquiry (issue 1)
+#
+# The Enquiries page previously had no way to answer a guest: the only mail
+# that left the building was the automatic confirmation/cancellation notices.
+# Replies now go through the SAME infrastructure every other operational email
+# uses — ``apps.core.emails.send_email_safe`` → ``EmailLog`` (PENDING →
+# SENDING → SENT/FAILED) → the configured provider. Two consequences matter:
+#
+#   * an EmailLog row per recipient is the delivery evidence, so "sent" is only
+#     reported after the provider actually accepted the message;
+#   * a reply is recorded against the enquiry (who sent it, to whom, when, and
+#     the real outcome) so a retry after a failure is deliberate and cannot
+#     silently double-send.
+#
+# Security: the recipient is always the address stored on the enquiry, never a
+# caller-supplied one; subject and body are validated (no CR/LF header
+# injection), HTML is escaped, credentials never reach the log or the API, and
+# the endpoint is gated on the existing enquiry-queue permission.
+# ---------------------------------------------------------------------------
+
+#: ``Enquiry.email_events`` is a JSON log of email events. Reply attempts are
+#: appended under this key so the record is bounded and stays readable.
+REPLY_EVENTS_KEY = "staff_replies"
+REPLY_EVENT_LIMIT = 40
+MAX_REPLY_SUBJECT = 200
+MAX_REPLY_BODY = 8000
+
+
+def _reply_events(enquiry: Enquiry) -> list:
+    raw = enquiry.email_events
+    events = dict(raw) if isinstance(raw, dict) else {}
+    rows = events.get(REPLY_EVENTS_KEY)
+    return list(rows) if isinstance(rows, list) else []
+
+
+def _store_reply_event(enquiry: Enquiry, event: dict) -> None:
+    """Append one reply attempt to the enquiry's email history (bounded)."""
+    raw = enquiry.email_events
+    events = dict(raw) if isinstance(raw, dict) else {}
+    rows = _reply_events(enquiry)
+    rows.append(event)
+    events[REPLY_EVENTS_KEY] = rows[-REPLY_EVENT_LIMIT:]
+    enquiry.email_events = events
+    enquiry.save(update_fields=["email_events", "updated_at"])
+
+
+def _clean_header_value(value: str, *, label: str, max_length: int) -> str:
+    """Reject CR/LF (header injection) and trim to the column/field limit."""
+    text = str(value or "")
+    if "\r" in text or "\n" in text:
+        raise ValidationError({label: [f"{label.replace('_', ' ').capitalize()} must be a single line."]})
+    text = " ".join(text.split())
+    if not text:
+        raise ValidationError({label: [f"{label.replace('_', ' ').capitalize()} is required."]})
+    return text[:max_length]
+
+
+def default_reply_subject(enquiry: Enquiry) -> str:
+    """``Re: <original subject>`` — trimmed so it survives the 200-char limit."""
+    subject = str(enquiry.subject or "").strip() or "Your enquiry"
+    if subject.lower().startswith("re:"):
+        return subject[:MAX_REPLY_SUBJECT]
+    return ("Re: " + subject)[:MAX_REPLY_SUBJECT]
+
+
+def _render_reply_email(*, enquiry: Enquiry, body: str, staff_user) -> tuple[str, str]:
+    """Plain-text + styled HTML alternative for a staff reply.
+
+    The HTML part is produced by the shared notice renderer, which escapes
+    every interpolated value; the guest's own message is quoted as plain text
+    only, so an enquiry containing markup can never inject it into the email.
+    """
+    from apps.core.email_design import render_notice_email
+    from apps.hotel.models import HotelSettings
+
+    hotel = HotelSettings.get_settings()
+    staff_name = getattr(staff_user, "full_name", "") or getattr(staff_user, "email", "") or "the hotel team"
+    quoted = str(enquiry.message or "").strip()
+    paragraphs = [body]
+    if quoted:
+        paragraphs.append("For your reference, your original message:\n" + quoted[:2000])
+    text, html = render_notice_email(
+        category="Reply from the hotel",
+        title="Reply to your enquiry",
+        greeting=f"Hello {enquiry.name},",
+        paragraphs=paragraphs,
+        details=[
+            {"label": "Your enquiry", "value": enquiry.subject or "—"},
+            {"label": "Reference", "value": enquiry.cancellation_reference or f"ENQ-{enquiry.pk}"},
+            {"label": "Answered by", "value": staff_name},
+        ],
+        footnote=(
+            f"This reply was sent by {hotel.hotel_name}. "
+            f"Reply to this message or call {hotel.phone or hotel.email} if you need more help."
+        ),
+        preheader=f"Reply from {hotel.hotel_name} about your enquiry.",
+    )
+    return text, html
+
+
+def reply_to_enquiry(
+    *, enquiry_id, staff_user, subject="", message, request=None, idempotency_key=""
+):
+    """Send a staff reply to the guest who submitted an enquiry.
+
+    Returns a dict describing the outcome: ``sent`` is True only when the email
+    provider accepted the message (``EmailLog.status == SENT``); a failed
+    delivery is recorded and reported as a failure — never as success, and
+    never silently dropped.
+
+    A repeated ``idempotency_key`` replays the earlier attempt's recorded
+    outcome instead of sending a second copy. A retry after a genuine failure
+    is allowed (that is the point of retrying) but needs a fresh key, which the
+    UI generates per compose attempt.
+    """
+    from apps.core.emails import clean_recipients, send_email_safe
+    from apps.notifications.models import EmailLog
+
+    if not (staff_user and staff_user.is_authenticated and staff_user.is_active):
+        raise PermissionDenied("Staff access is required to reply to enquiries.")
+
+    enquiry = Enquiry.objects.filter(pk=enquiry_id).first()
+    if enquiry is None:
+        raise NotFound("This enquiry no longer exists.")
+
+    recipient = clean_recipients([enquiry.email])
+    if not recipient:
+        raise ValidationError(
+            {"email": ["This enquiry has no valid guest email address, so a reply cannot be sent."]}
+        )
+    recipient = recipient[0]
+
+    subject = _clean_header_value(
+        subject or default_reply_subject(enquiry), label="subject", max_length=MAX_REPLY_SUBJECT
+    )
+    body = str(message or "").strip()
+    if len(body) < 2:
+        raise ValidationError({"message": ["Write a reply message before sending."]})
+    if len(body) > MAX_REPLY_BODY:
+        raise ValidationError({"message": [f"Keep the reply under {MAX_REPLY_BODY} characters."]})
+    idempotency_key = str(idempotency_key or "").strip()[:80]
+
+    # Replay guard: a retried request with the same key returns the outcome it
+    # already produced, so a lost response or a double click cannot send twice.
+    if idempotency_key:
+        for event in reversed(_reply_events(enquiry)):
+            if event.get("idempotency_key") == idempotency_key:
+                return {
+                    "sent": bool(event.get("sent")),
+                    "idempotent": True,
+                    "recipient": event.get("recipient", recipient),
+                    "subject": event.get("subject", subject),
+                    "email_log_id": event.get("email_log_id"),
+                    "status": event.get("status", ""),
+                    "error": event.get("error", ""),
+                }
+
+    text_body, html_body = _render_reply_email(
+        enquiry=enquiry, body=body, staff_user=staff_user
+    )
+
+    log = send_email_safe(
+        subject,
+        text_body,
+        [recipient],
+        html_message=html_body,
+        kind="ENQUIRY",
+        booking_reference=enquiry.booking_reference or "",
+        created_by=staff_user,
+    )
+    status = getattr(log, "status", "") or ""
+    sent = status == EmailLog.Status.SENT
+    error = "" if sent else (
+        getattr(log, "error_message", "") or "The email provider did not accept this message."
+    )
+
+    event = {
+        "at": timezone.now().isoformat(),
+        "sent": sent,
+        "status": status,
+        "recipient": recipient,
+        "subject": subject,
+        "body_excerpt": body[:280],
+        "email_log_id": getattr(log, "pk", None),
+        "staff_id": getattr(staff_user, "pk", None),
+        "staff_email": getattr(staff_user, "email", ""),
+        "error": error[:500] if error else "",
+        "idempotency_key": idempotency_key,
+    }
+    _store_reply_event(enquiry, event)
+
+    # An answered enquiry is in progress; a CLOSED one stays closed so staff do
+    # not silently reopen work the desk already finished.
+    if sent and enquiry.status == Enquiry.Status.NEW:
+        enquiry.status = Enquiry.Status.IN_PROGRESS
+        enquiry.save(update_fields=["status", "updated_at"])
+
+    log_action(
+        actor=staff_user,
+        action="ENQUIRY_REPLIED" if sent else "ENQUIRY_REPLY_FAILED",
+        instance=enquiry,
+        metadata={
+            "recipient": recipient,
+            "subject": subject,
+            "email_log_id": getattr(log, "pk", None),
+            "delivery_status": status,
+            "error_class": getattr(log, "error_class", "") if log else "",
+        },
+        request=request,
+        summary=(
+            f"Reply {'sent' if sent else 'FAILED'} for enquiry #{enquiry.pk}"
+        ),
+    )
+    return {
+        "sent": sent,
+        "idempotent": False,
+        "recipient": recipient,
+        "subject": subject,
+        "email_log_id": getattr(log, "pk", None),
+        "status": status,
+        "error": error,
+    }
+
+
+def enquiry_reply_history(enquiry: Enquiry) -> list:
+    """Newest-first list of recorded reply attempts for the API/detail view."""
+    rows = _reply_events(enquiry)
+    return [
+        {
+            "at": row.get("at", ""),
+            "sent": bool(row.get("sent")),
+            "status": row.get("status", ""),
+            "recipient": row.get("recipient", ""),
+            "subject": row.get("subject", ""),
+            "body_excerpt": row.get("body_excerpt", ""),
+            "staff_email": row.get("staff_email", ""),
+            "error": row.get("error", ""),
+            "email_log_id": row.get("email_log_id"),
+        }
+        for row in reversed(rows)
+    ]

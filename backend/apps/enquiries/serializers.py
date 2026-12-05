@@ -420,3 +420,42 @@ class PublicCancellationStatusSerializer(serializers.ModelSerializer):
         if status == Enquiry.CancellationStatus.REFUND_FAILED:
             return "The refund needs further attention from the hotel team. Your booking remains cancelled; staff will follow up."
         return "Please contact the hotel for the latest update on this request."
+
+
+class EnquiryReplySerializer(serializers.Serializer):
+    """Compose/send a staff email reply to the guest who made an enquiry.
+
+    The recipient is deliberately NOT a field: it always comes from
+    ``Enquiry.email`` on the server, so a caller cannot redirect a reply to a
+    different address.
+    """
+
+    subject = serializers.CharField(required=False, allow_blank=True, default="", max_length=200)
+    message = serializers.CharField(required=True, allow_blank=False, max_length=8000)
+    idempotency_key = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=80
+    )
+
+    def validate_subject(self, value):
+        value = str(value or "")
+        if "\r" in value or "\n" in value:
+            raise serializers.ValidationError("The subject must be a single line.")
+        return " ".join(value.split())[:200]
+
+    def validate_message(self, value):
+        text = str(value or "").strip()
+        if len(text) < 2:
+            raise serializers.ValidationError("Write a reply message before sending.")
+        return text[:8000]
+
+
+class EnquiryReplyHistorySerializer(serializers.Serializer):
+    at = serializers.CharField()
+    sent = serializers.BooleanField()
+    status = serializers.CharField()
+    recipient = serializers.CharField()
+    subject = serializers.CharField()
+    body_excerpt = serializers.CharField()
+    staff_email = serializers.CharField()
+    error = serializers.CharField()
+    email_log_id = serializers.IntegerField(allow_null=True)

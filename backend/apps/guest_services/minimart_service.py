@@ -44,10 +44,16 @@ def _room_charge_context(*, guest, booking, actor):
     be genuinely IN_HOUSE on the selected booking and the folio must be OPEN.
     A folio charge is a receivable, so a guest who has checked out (or a
     walk-in) cannot be charged.
+
+    Issue 4: eligibility is now decided by the single shared rule in
+    ``apps.bookings.services.guest_eligibility`` — the same one that builds the
+    guest picker — so a hand-crafted request cannot post a room charge for a
+    future reservation, a cancelled booking, a no-show or a checked-out guest.
     """
     from apps.finance.models import Folio
     from apps.finance.services.folio_service import get_or_create_main_folio_for_stay
     from apps.stays.models import Stay
+    from apps.bookings.services.guest_eligibility import eligible_stay_for_booking
     from django.core.exceptions import ObjectDoesNotExist
 
     if guest is None or booking is None:
@@ -57,6 +63,11 @@ def _room_charge_context(*, guest, booking, actor):
     except ObjectDoesNotExist:
         raise ValidationError({"booking_id": "This guest has not checked in, so there is no folio to charge."})
     stay = Stay.objects.select_for_update().get(pk=stay.pk)
+    ok, reason = eligible_stay_for_booking(booking)
+    if not ok:
+        raise ValidationError({"booking_id": reason})
+    # Re-read through the eligibility helper's stay so a booking that has no
+    # live stay cannot slip past (the helper and this row lock agree).
     if stay.status != Stay.Status.IN_HOUSE:
         raise ValidationError({"booking_id": "Only an in-house guest can be charged to a room."})
     folio, _ = get_or_create_main_folio_for_stay(stay=stay, actor=actor)

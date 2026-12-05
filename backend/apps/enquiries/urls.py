@@ -18,4 +18,7 @@ admin_urlpatterns = [
     path("<int:pk>/reject-cancellation/", views.CancellationRejectView.as_view(), name="cancellation-reject"),
     path("<int:pk>/process-refund/", views.CancellationProcessRefundView.as_view(), name="cancellation-process-refund"),
     path("<int:pk>/close/", views.CancellationCloseView.as_view(), name="cancellation-close"),
+    # Staff email reply to the guest (issue 1). Deliberately separate from the
+    # PATCH detail route so sending mail is an explicit, auditable action.
+    path("<int:pk>/reply/", views.EnquiryReplyView.as_view(), name="enquiry-reply"),
 ]

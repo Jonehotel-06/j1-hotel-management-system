@@ -393,6 +393,15 @@ class PosOrderListSerializer(serializers.ModelSerializer):
     outstanding_balance = serializers.SerializerMethodField()
     #: True only when a direct tender may legally be captured right now.
     settlement_action_available = serializers.SerializerMethodField()
+    # --- Folio charge settlement (issue 2) --------------------------------
+    # A room-charged order (room service, Mini Mart room charge) is collected
+    # on the guest's FOLIO, never at the till. These fields report how much of
+    # that folio charge is actually settled, from the immutable statement, so
+    # the sale never reads as independent cash still owed once the guest pays.
+    memo_payment_basis = serializers.SerializerMethodField()
+    folio_settlement_state = serializers.SerializerMethodField()
+    folio_amount_settled = serializers.SerializerMethodField()
+    folio_outstanding = serializers.SerializerMethodField()
 
     class Meta:
         model = PosOrder
@@ -403,6 +412,7 @@ class PosOrderListSerializer(serializers.ModelSerializer):
             "total_amount", "submitted_at", "delivered_at", "created_at", "created_by_email", "line_count",
             "created_by_name", "created_by_display", "created_by_department",
             "net_total", "returned_amount", "amount_paid", "outstanding_balance", "settlement_action_available",
+            "memo_payment_basis", "folio_settlement_state", "folio_amount_settled", "folio_outstanding",
         ]
         read_only_fields = fields
 
@@ -447,6 +457,45 @@ class PosOrderListSerializer(serializers.ModelSerializer):
         from .services.order_service import order_outstanding_balance
 
         return str(order_outstanding_balance(obj, captured=self._captured(obj)).quantize(Decimal("0.01")))
+
+    @staticmethod
+    def _folio_state(obj):
+        """Settlement of this order's folio charge, resolved once per response.
+
+        The views attach a ``folio_settlement`` map to the queryset for list
+        endpoints (one bounded resolver pass); a detail read resolves the single
+        order. Either way the numbers come from
+        ``apps.finance.services.folio_charge_status`` — there is no second,
+        conflicting calculation here.
+        """
+        cached = getattr(obj, "_folio_settlement_state", None)
+        if cached is not None:
+            return cached
+        from apps.finance.services.folio_charge_status import settlement_for_order
+
+        state = settlement_for_order(obj)
+        obj._folio_settlement_state = state
+        return state
+
+    def get_memo_payment_basis(self, obj):
+        return "ROOM_FOLIO" if obj.folio_id else "DIRECT_TENDER"
+
+    def get_folio_settlement_state(self, obj):
+        from apps.finance.services.folio_charge_status import NOT_CHARGED
+
+        if not obj.folio_id:
+            return NOT_CHARGED
+        return self._folio_state(obj)["settlement_state"]
+
+    def get_folio_amount_settled(self, obj):
+        if not obj.folio_id:
+            return "0.00"
+        return str(self._folio_state(obj)["amount_settled"])
+
+    def get_folio_outstanding(self, obj):
+        if not obj.folio_id:
+            return "0.00"
+        return str(self._folio_state(obj)["outstanding"])
 
     def get_settlement_action_available(self, obj):
         """Whether a tender can be captured for this order right now.

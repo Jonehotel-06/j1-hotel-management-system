@@ -1361,23 +1361,36 @@ class AdminBookingExtensionConfirmView(APIView):
     required_capabilities = ("booking.manage", "payment.capture")
     serializer_class = BookingExtensionConfirmSerializer
 
+    #: Issue 5 — extending a stay ON CREDIT collects no money, so it does not
+    #: need ``payment.capture``. It is still a financial action (it creates a
+    #: receivable), so it keeps the booking-management grant and never widens
+    #: to a role that cannot manage reservations.
+    CREDIT_CAPABILITIES = ("booking.manage",)
+
+    def get_permissions(self):
+        if str((self.request.data or {}).get("on_credit") or "").strip().lower() in {"1", "true", "yes", "on"}:
+            self.required_capabilities = self.CREDIT_CAPABILITIES
+        return super().get_permissions()
+
     def post(self, request, lookup):
         booking = _get_admin_booking(lookup)
         serializer = BookingExtensionConfirmSerializer(data=request.data or {})
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        on_credit = bool(data.get("on_credit"))
         result = extension_service.extend_booking(
             booking=booking,
             staff_user=request.user,
             new_check_out=data.get("new_check_out"),
             additional_nights=data.get("additional_nights"),
-            amount_paid=data.get("amount_paid"),
+            amount_paid=None if on_credit else data.get("amount_paid"),
             provider=data.get("provider") or "CASH",
             notes=data.get("notes", ""),
             request=request,
             nightly_rate=data.get("nightly_rate"),
             source_key=_extension_source_key(request, booking, data),
             cash_session_reference=data.get("cash_session_reference", ""),
+            on_credit=on_credit,
         )
         extension = result["extension"] if isinstance(result, dict) else result
         booking = _get_admin_booking(booking.booking_reference)
@@ -1392,7 +1405,13 @@ class AdminBookingExtensionConfirmView(APIView):
             f"Stay extended by {extension.additional_nights} night(s) to "
             f"{extension.new_check_out}."
         )
-        if extension.outstanding_balance > 0:
+        if getattr(extension, "on_credit", False):
+            message += (
+                f" {money(extension.extension_amount)} was charged to the guest's "
+                "folio on credit — no payment was recorded. Collect it through the "
+                "guest's bill when the guest pays."
+            )
+        elif extension.outstanding_balance > 0:
             message += (
                 f" {money(extension.outstanding_balance)} of the extension is still "
                 "outstanding on the booking."

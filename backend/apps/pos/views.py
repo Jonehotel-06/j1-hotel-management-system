@@ -1,4 +1,5 @@
 """Capability-protected bounded POS operational API."""
+import logging
 from decimal import Decimal
 
 from django.db import transaction
@@ -20,6 +21,8 @@ from apps.core.responses import success_response
 from apps.finance.models import CashSession, Folio
 from apps.guest_services.services.request_service import service_request_queryset_for_staff
 from apps.stays.models import Stay, StayRoom
+
+logger = logging.getLogger(__name__)
 
 from .models import (
     KitchenTicket, MenuCategory, MenuItem, MenuModifier, PosOrder, PosOrderEvent, PosOrderReturn,
@@ -394,14 +397,23 @@ def _allowed_ticket_stations(user):
 
 
 def _room_service_stay_queryset():
-    """Bounded picker projection; not a general staff stay directory."""
-    active_rooms = StayRoom.objects.filter(released_at__isnull=True).select_related("room").order_by("room__room_number")
-    return (
-        Stay.objects.filter(status=Stay.Status.IN_HOUSE)
-        .select_related("booking", "guest")
-        .prefetch_related(Prefetch("stay_rooms", queryset=active_rooms, to_attr="_pos_active_rooms"))
-        .order_by("expected_departure", "pk")
+    """Bounded picker projection; not a general staff stay directory.
+
+    Issue 4: the list is built from the shared eligibility rule, so POS/room
+    service only ever offers a guest who is genuinely checked in with a live
+    room — never a future reservation, a cancelled/no-show booking or a guest
+    who has already left.
+    """
+    from apps.bookings.services.guest_eligibility import eligible_stays
+
+    active_rooms = (
+        StayRoom.objects.filter(released_at__isnull=True, actual_check_out_at__isnull=True)
+        .select_related("room")
+        .order_by("room__room_number")
     )
+    return eligible_stays().prefetch_related(
+        Prefetch("stay_rooms", queryset=active_rooms, to_attr="_pos_active_rooms")
+    ).order_by("expected_departure", "pk")
 
 
 @extend_schema(tags=["Admin · POS"], summary="Available POS menu for order entry")
@@ -1144,6 +1156,21 @@ class PosOrderListCreateView(APIView):
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(queryset, request, view=self)
         serializer_cls = PosOrderSerializer if include_lines else PosOrderListSerializer
+        # Issue 2: resolve every page's folio settlement in ONE bounded pass
+        # (the resolver runs at most 3 queries for the whole page) instead of
+        # letting each row ask for itself. Stashing the result on each object
+        # keeps this list as flat as before the folio fields were added.
+        try:
+            from apps.finance.services.folio_charge_status import settlement_for_orders
+
+            page_orders = list(page)
+            states = settlement_for_orders(page_orders)
+            for order in page_orders:
+                state = states.get(order.pk)
+                if state is not None:
+                    order._folio_settlement_state = state
+        except Exception:  # pragma: no cover - settlement display must never 500 a sale list
+            logger.exception("Could not resolve folio settlement for the POS order list")
         serializer = serializer_cls(page, many=True)
         return paginator.get_paginated_response(serializer.data)
 

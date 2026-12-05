@@ -283,8 +283,16 @@ def quote_extension(*, booking, new_check_out=None, additional_nights=None, nigh
 
 def extend_booking(*, booking, staff_user, new_check_out=None, additional_nights=None,
                    amount_paid=None, provider="", notes="", request=None,
-                   nightly_rate=None, source_key=None, cash_session_reference=""):
-    """Idempotency envelope around the all-or-nothing extension transaction."""
+                   nightly_rate=None, source_key=None, cash_session_reference="",
+                   on_credit=False):
+    """Idempotency envelope around the all-or-nothing extension transaction.
+
+    ``on_credit`` (issue 5) extends the stay WITHOUT collecting money: the
+    extension charge is posted to the guest's folio as an approved receivable,
+    and staff collect it later through the normal payment workflow. It is
+    mutually exclusive with taking a payment in the same call, so the two
+    workflows can never be confused.
+    """
     if source_key:
         existing = BookingExtension.objects.select_related("booking").filter(source_key=source_key).first()
         if existing is not None:
@@ -296,6 +304,7 @@ def extend_booking(*, booking, staff_user, new_check_out=None, additional_nights
         new_check_out=new_check_out, additional_nights=additional_nights,
         amount_paid=amount_paid, provider=provider, notes=notes, request=request,
         nightly_rate=nightly_rate, source_key=source_key, cash_session_reference=cash_session_reference,
+        on_credit=bool(on_credit),
     )
     try:
         with transaction.atomic():
@@ -315,7 +324,8 @@ def extend_booking(*, booking, staff_user, new_check_out=None, additional_nights
 
 def _extend_booking_atomic(*, booking, staff_user, new_check_out=None, additional_nights=None,
                            amount_paid=None, provider="", notes="", request=None,
-                           nightly_rate=None, source_key=None, cash_session_reference=""):
+                           nightly_rate=None, source_key=None, cash_session_reference="",
+                           on_credit=False):
     """Extend a stay, take the money and record the history.
 
     Everything happens in ONE transaction: the availability re-check, the
@@ -406,18 +416,32 @@ def _extend_booking_atomic(*, booking, staff_user, new_check_out=None, additiona
     # What the desk actually collected. Never more than the extension costs and
     # never negative; a shortfall stays on the booking balance and follows the
     # hotel's existing partial-payment rules (it is what blocks checkout).
-    if amount_paid in (None, ""):
-        paid = extension_amount
-    else:
-        paid = _q(Decimal(amount_paid))
-    if paid < _ZERO:
-        raise PaymentError("The amount paid cannot be negative.")
-    if paid > extension_amount:
-        raise PaymentError(
-            f"The amount received ({money(paid)}) exceeds the "
-            f"extension cost of {money(extension_amount)}."
-        )
+    #
+    # Issue 5: an ON-CREDIT extension collects nothing at all. The extra nights
+    # become an approved charge on the guest's folio (posted below), and no
+    # Payment row, tender, cash movement or zero-value payment is fabricated.
     provider = str(provider or "").strip().upper()
+    if on_credit:
+        if amount_paid not in (None, "") and _q(Decimal(amount_paid)) > _ZERO:
+            raise PaymentError(
+                "Extension on credit cannot also record a payment. Extend the stay "
+                "first, then record the payment through the folio settlement."
+            )
+        if cash_session_reference:
+            raise PaymentError("A cash drawer cannot be used for an extension on credit.")
+        paid = _ZERO
+    else:
+        if amount_paid in (None, ""):
+            paid = extension_amount
+        else:
+            paid = _q(Decimal(amount_paid))
+        if paid < _ZERO:
+            raise PaymentError("The amount paid cannot be negative.")
+        if paid > extension_amount:
+            raise PaymentError(
+                f"The amount received ({money(paid)}) exceeds the "
+                f"extension cost of {money(extension_amount)}."
+            )
 
     # --- Apply the extension ----------------------------------------------
     previous_total = booking.total_amount
@@ -475,6 +499,39 @@ def _extend_booking_atomic(*, booking, staff_user, new_check_out=None, additiona
             stay_only=bool(cash_session_reference),
         )
 
+    # --- Issue 5: post an ON-CREDIT extension to the guest folio -----------
+    # The nights are billed as a receivable on the folio exactly once (stable
+    # source key), the outstanding balance stays open until staff collect it
+    # through the normal payment workflow, and no payment is fabricated. This
+    # runs inside the same transaction as the date change: either the stay is
+    # extended AND billed, or nothing changes.
+    extension_charge = None
+    if on_credit:
+        from apps.finance.services.extension_charge_service import (
+            existing_extension_charge,
+            post_extension_charge_to_folio,
+        )
+
+        already = existing_extension_charge(booking=booking, new_check_out=target)
+        if already is not None:
+            raise BookingStateError(
+                f"The extension to {target} has already been charged to the guest's "
+                "folio. Reload the booking before trying again."
+            )
+        extension_charge, charge_created = post_extension_charge_to_folio(
+            booking=booking,
+            extension_amount=extension_amount,
+            new_check_out=target,
+            nights=nights,
+            actor=staff_user,
+            notes=notes,
+            request=request,
+        )
+        if not charge_created:
+            raise BookingStateError(
+                "This extension was already billed to the guest's folio; nothing was charged twice."
+            )
+
     # If this stay carries durable per-room/night pricing, the added nights
     # must carry their own snapshots too — otherwise nightly recognition would
     # have no row for them and would fall back to dividing the whole booking.
@@ -501,6 +558,11 @@ def _extend_booking_atomic(*, booking, staff_user, new_check_out=None, additiona
         processed_by=staff_user,
         notes=(notes or "")[:255],
         status=BookingExtension.Status.CONFIRMED,
+        # Issue 5 evidence: an on-credit extension carries no payment but does
+        # carry the ledger entry that billed it, so the history shows how the
+        # money landed on the folio rather than looking unrecorded.
+        charge_transaction=extension_charge,
+        on_credit=bool(on_credit),
     )
 
     log_action(
@@ -520,6 +582,9 @@ def _extend_booking_atomic(*, booking, staff_user, new_check_out=None, additiona
             "outstanding_balance": str(extension.outstanding_balance),
             "payment_reference": extension.payment_reference,
             "payment_method": extension.payment_method,
+            "on_credit": bool(on_credit),
+            "extension_charge_reference": getattr(extension_charge, "reference", "") or "",
+            "folio_outstanding_after": str(extension.outstanding_balance),
             "rooms": [
                 a.room.room_number
                 for a in booking.room_assignments.select_related("room")

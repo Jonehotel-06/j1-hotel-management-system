@@ -60,6 +60,24 @@ class ReceptionGuestView(APIView):
                 raise ValidationError({"service_date": "Use a valid YYYY-MM-DD date."}) from exc
             return self.breakfast_guests(term, service_date)
 
+        # Issue 4: Mini Mart and the other guest-linked reception flows ask for
+        # ``scope=inhouse`` so the picker can only ever offer a guest who is
+        # genuinely checked in. The default (no scope) keeps the wider directory
+        # used by the amenity search, so nothing unrelated changes behaviour.
+        if str(request.query_params.get("scope") or "").strip().lower() in {"inhouse", "checked_in", "stay"}:
+            from apps.bookings.services.guest_eligibility import eligible_guests
+
+            return success_response({
+                "results": eligible_guests(search=term),
+                "limit": 50,
+                "search": term,
+                "scope": "INHOUSE",
+                "empty_reason": (
+                    "No guest is currently checked in." if not term
+                    else f"No checked-in guest matches \u201c{term}\u201d."
+                ),
+            })
+
         qs = Guest.objects.all()
         if term:
             # Every whitespace-separated token must match SOMETHING, so
@@ -288,16 +306,38 @@ def sale_payload(sale):
     _basis, printable, blocked_reason = _receipt_state(order)
     returned_total = returned_amount_total(order)
     captured = captured_total(order)
+    # Issue 2: a folio charge is settled on the FOLIO, not by a POS tender. The
+    # outstanding figure therefore comes from the immutable folio statement
+    # (shared resolver), so a paid bill stops showing as money still owed here
+    # and a part payment shows the real remainder — with no second, conflicting
+    # calculation in this module.
+    from apps.finance.services.folio_charge_status import settlement_for_order
+
+    folio_state = settlement_for_order(order)
+    if order.folio_id:
+        # Amount actually received is what the FOLIO has settled for this order.
+        # `settlement_status` (the order column) intentionally remains
+        # NOT_APPLICABLE for a room charge — there is no till tender — but the
+        # money figures must come from the folio or they lie once the guest pays.
+        amount_paid_value = str(folio_state["amount_settled"])
+        outstanding_value = str(folio_state["outstanding"])
+        payment_status_value = order.settlement_status
+    else:
+        amount_paid_value = str(captured)
+        outstanding_value = str(max(order.net_total - captured, Decimal("0.00")))
+        payment_status_value = order.settlement_status
     return {"reference": order.reference, "created_at": sale.created_at,
             "customer_type": "GUEST" if sale.guest_id else "WALK_IN", "guest_name": order.guest_name,
             "room_number": sale.room_number, "booking_reference": sale.booking.booking_reference if sale.booking_id else None,
             "total": str(order.net_total), "original_total": str(order.total_amount),
             "returned_amount": str(returned_total),
-            "amount_paid": str(captured), "outstanding_balance": str(max(order.net_total - captured, Decimal("0.00"))),
+            "amount_paid": amount_paid_value, "outstanding_balance": outstanding_value,
             "payment_method": payment_method,
             "payment_reference": payment_reference,
-            "payment_status": order.settlement_status, "staff_name": order.created_by.full_name if order.created_by else "—",
+            "payment_status": payment_status_value, "staff_name": order.created_by.full_name if order.created_by else "—",
             "payment_basis": "ROOM_FOLIO" if order.folio_id else "DIRECT_TENDER",
+            "folio_settlement_state": folio_state["settlement_state"],
+            "folio_outstanding": str(folio_state["outstanding"]),
             "receipt_printable": printable,
             "receipt_blocked_reason": blocked_reason,
             "return_count": sale.returns.count(),

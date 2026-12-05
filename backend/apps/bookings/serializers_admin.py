@@ -672,6 +672,8 @@ class BookingExtensionSerializer(serializers.ModelSerializer):
     processed_by_name = serializers.SerializerMethodField()
     outstanding_balance = serializers.SerializerMethodField()
     is_fully_paid = serializers.SerializerMethodField()
+    charge_reference = serializers.SerializerMethodField()
+    billed_to_folio = serializers.SerializerMethodField()
 
     class Meta:
         model = BookingExtension
@@ -681,6 +683,9 @@ class BookingExtensionSerializer(serializers.ModelSerializer):
             "amount_paid", "outstanding_balance", "is_fully_paid", "currency",
             "payment_method", "payment_reference", "processed_by",
             "processed_by_name", "notes", "status", "created_at", "updated_at",
+            # Issue 5: an on-credit extension carries no payment; it carries the
+            # folio receivable that billed the extra nights.
+            "on_credit", "charge_reference", "billed_to_folio",
         ]
         read_only_fields = fields
 
@@ -695,6 +700,14 @@ class BookingExtensionSerializer(serializers.ModelSerializer):
 
     def get_is_fully_paid(self, obj):
         return obj.is_fully_paid
+
+    def get_charge_reference(self, obj):
+        transaction = getattr(obj, "charge_transaction", None)
+        return getattr(transaction, "reference", "") or ""
+
+    def get_billed_to_folio(self, obj):
+        """True when this extension is a receivable on the guest's folio."""
+        return bool(getattr(obj, "on_credit", False) or getattr(obj, "charge_transaction_id", None))
 
 
 class BookingExtensionQuoteSerializer(serializers.Serializer):
@@ -735,10 +748,28 @@ class BookingExtensionConfirmSerializer(serializers.Serializer):
     nightly_rate = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0, max_value=99_999_999, required=False)
     idempotency_key = serializers.CharField(required=False, allow_blank=True, default="", max_length=128)
     cash_session_reference = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
+    #: Issue 5 — extend the stay on credit: the extra nights are charged to the
+    #: guest's folio and collected later. When true, no payment is recorded and
+    #: ``amount_paid`` must be omitted or zero.
+    on_credit = serializers.BooleanField(required=False, default=False)
 
     def validate(self, attrs):
         if attrs.get("cash_session_reference") and attrs.get("provider") != "CASH":
             raise serializers.ValidationError({"cash_session_reference": "A cash drawer is only valid for cash."})
+        if attrs.get("on_credit"):
+            paid = attrs.get("amount_paid")
+            if paid not in (None,) and Decimal(paid) > Decimal("0.00"):
+                raise serializers.ValidationError({
+                    "amount_paid": (
+                        "An extension on credit records no payment. Extend the stay first, "
+                        "then record the payment through the guest's folio."
+                    )
+                })
+            if attrs.get("cash_session_reference"):
+                raise serializers.ValidationError({
+                    "cash_session_reference": "A cash drawer cannot be used for an extension on credit."
+                })
+            attrs.pop("provider", None)
         if not attrs.get("new_check_out") and not attrs.get("additional_nights"):
             raise serializers.ValidationError(
                 "Provide either new_check_out or additional_nights."

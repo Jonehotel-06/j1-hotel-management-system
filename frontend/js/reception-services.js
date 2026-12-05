@@ -80,8 +80,12 @@
       if (context && cleaned) context.textContent = "Searching for “" + cleaned + "”…";
       try {
         const parameters=new URLSearchParams({search:cleaned});
+        /* `inhouse` restricts the roster to guests who are genuinely checked in
+           (issue 4): Mini Mart room charges and the amenity desk must never
+           offer a future, cancelled, no-show or checked-out guest. The server
+           enforces the same rule, this only keeps the picker honest. */
+        if(opts && opts.scope) parameters.set("scope", opts.scope);
         if(opts && opts.scope === "breakfast"){
-          parameters.set("scope","breakfast");
           const serviceDate=form.elements.service_date;
           if(serviceDate && serviceDate.value)parameters.set("service_date",serviceDate.value);
         }
@@ -98,10 +102,12 @@
           /* Empty state: clear the dependent pickers FIRST, then write the
              explanation last so guestChange() cannot overwrite it. */
           guestChange();
-          select.innerHTML = '<option value="">' + (cleaned ? "No guest matches “" + cleaned + "”" : "No guests are currently in house") + '</option>';
+          select.innerHTML = '<option value="">' + (cleaned ? "No guest matches “" + cleaned + "”" : (opts && opts.scope === "inhouse" ? "No guests are currently checked in" : "No guests are currently in house")) + '</option>';
           if (context) context.textContent = cleaned
             ? "No guest, booking reference or room number matches “" + cleaned + "”."
-            : "No guest with a current stay was found. Check the booking reference and try again.";
+            : ((opts && opts.scope === "inhouse")
+                ? "No guest is currently checked in, so there is no folio to charge. Check the guest in first, or choose a different payment method."
+                : "No guest with a current stay was found. Check the booking reference and try again.");
           return;
         }
         guestChange(keepBooking,keepRoom);

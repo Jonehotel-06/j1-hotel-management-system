@@ -2643,11 +2643,24 @@
         "  </details>",
         '  <div class="field-error" data-ex-conflicts style="display:none;white-space:pre-line;"></div>',
         "</div>",
-        '<div class="field"><label class="field-label" for="ex-paid">Amount received</label>',
-        '  <input class="input" id="ex-paid" type="number" min="0" step="0.01" placeholder="0.00" data-ex-paid>',
-        '  <div class="hint">Exactly what the guest handed over. Leave it empty to record the full cost; enter less to record a part payment and leave the difference on the booking.</div></div>',
-        '<div class="field"><label class="field-label" for="ex-method">Payment method</label>',
-        '  <select class="select" id="ex-method" data-ex-method></select></div>',
+        '<div class="review-section" data-ex-settlement>',
+        '  <h3 class="h4">How is the extension paid?</h3>',
+        '  <div class="field"><label class="field-label" for="ex-mode">Settlement</label>',
+        '    <select class="select" id="ex-mode" data-ex-mode>',
+        '      <option value="PAID_FULL">Paid in full now</option>',
+        '      <option value="PART_PAID">Part payment now, rest on the guest\u2019s bill</option>',
+        '      <option value="ON_CREDIT">On credit \u2014 charge the guest\u2019s folio, collect later</option>',
+        '    </select>',
+        '    <div class="hint" data-ex-mode-hint>Records the full extension cost as received now.</div></div>',
+        '  <div class="field" data-ex-paid-field><label class="field-label" for="ex-paid">Amount received</label>',
+        '    <input class="input" id="ex-paid" type="number" min="0" step="0.01" placeholder="0.00" data-ex-paid>',
+        '    <div class="hint">Exactly what the guest handed over. Leave it empty to record the full cost; enter less to record a part payment and leave the difference on the booking.</div></div>',
+        '  <div class="field" data-ex-method-field><label class="field-label" for="ex-method">Payment method</label>',
+        '    <select class="select" id="ex-method" data-ex-method></select></div>',
+        '  <div class="alert" data-ex-credit-note hidden style="margin:0 0 0.4rem;background:var(--color-surface-alt,#edf2f7);color:inherit;border-radius:8px;padding:0.6rem 0.75rem;">',
+        '    <strong>On credit:</strong> no payment is recorded now. The extension cost is posted to the guest\u2019s folio as an outstanding charge, and is collected through the guest\u2019s bill (check-out / record payment).',
+        '  </div>',
+        '</div>',
         '<div class="field"><label class="field-label" for="ex-notes">Notes (optional)</label>',
         '  <textarea class="textarea" id="ex-notes" rows="2" data-ex-notes placeholder="e.g. paid cash at the front desk"></textarea></div>',
         '<div class="field-error" data-ex-error style="display:none;font-weight:500;"></div>',
@@ -2681,6 +2694,38 @@
       /* The minimum is the day AFTER the current check-out: an extension that
          ends on the same day is not an extension. */
       if (b.check_out) q("[data-ex-date]").min = addDaysISO(b.check_out, 1);
+
+      /* Issue 5: the settlement choice separates the extension from payment
+         collection. "On credit" posts the extra nights to the guest's folio and
+         records nothing as paid; the desk is never forced to take money inside
+         this dialog. */
+      const modeSelect = q("[data-ex-mode]");
+      function extensionMode() {
+        return (modeSelect && modeSelect.value) || "PAID_FULL";
+      }
+      function paintMode() {
+        const mode = extensionMode();
+        const onCredit = mode === "ON_CREDIT";
+        const paidField = q("[data-ex-paid-field]");
+        const methodField = q("[data-ex-method-field]");
+        const creditNote = q("[data-ex-credit-note]");
+        const hint = q("[data-ex-mode-hint]");
+        if (paidField) paidField.hidden = onCredit;
+        if (methodField) methodField.hidden = onCredit;
+        if (creditNote) creditNote.hidden = !onCredit;
+        if (hint) {
+          hint.textContent = onCredit
+            ? "The extra nights are added to the guest's bill as an unpaid charge. Nothing is marked paid."
+            : mode === "PART_PAID"
+              ? "Enter what the guest hands over now; the remainder stays on the booking and the guest's folio."
+              : "Records the full extension cost as received now.";
+        }
+        submit.textContent = onCredit
+          ? "Confirm extension on credit \u2014 charge folio"
+          : "Confirm extension & record payment";
+      }
+      if (modeSelect) modeSelect.addEventListener("change", paintMode);
+      paintMode();
 
       const methodSelect = q("[data-ex-method]");
       OFFLINE_PROVIDERS.forEach((p) => {
@@ -2891,23 +2936,31 @@
           return;
         }
         const payload = Object.assign({}, prepared.payload);
+        const mode = extensionMode();
+        const onCredit = mode === "ON_CREDIT";
         const paidRaw = String(q("[data-ex-paid]").value || "").trim();
-        if (paidRaw !== "") {
-          const moneyProblem = extensionPaymentError(paidRaw, quote.extension_amount);
-          if (moneyProblem) {
-            showError(moneyProblem + " (" + currencyText(quote.extension_amount) + ")");
-            JONE.releaseGuard(submit);
-            return;
+        if (onCredit) {
+          /* Nothing is collected in this dialog: the extra nights are billed to
+             the guest's folio and settled later through the guest's bill. */
+          payload.on_credit = true;
+        } else {
+          if (paidRaw !== "") {
+            const moneyProblem = extensionPaymentError(paidRaw, quote.extension_amount);
+            if (moneyProblem) {
+              showError(moneyProblem + " (" + currencyText(quote.extension_amount) + ")");
+              JONE.releaseGuard(submit);
+              return;
+            }
+            payload.amount_paid = paidRaw;
           }
-          payload.amount_paid = paidRaw;
+          payload.provider = q("[data-ex-method]").value || "CASH";
         }
-        payload.provider = q("[data-ex-method]").value || "CASH";
         payload.notes = String(q("[data-ex-notes]").value || "").trim();
 
         submit.disabled = true;
         try {
-          const received = paidRaw === "" ? Number(quote.extension_amount) : Number(paidRaw);
-          if (payload.provider === "CASH" && received > 0) {
+          const received = onCredit ? 0 : (paidRaw === "" ? Number(quote.extension_amount) : Number(paidRaw));
+          if (!onCredit && payload.provider === "CASH" && received > 0) {
             const drawer = await deskCash.refresh();
             if (!drawer || !drawer.reference) {
               const drawerError = new Error(deskCash.hasLoaded() ? "Open your own cash drawer before recording cash for this extension." : "Could not check your cash drawer. Retry before taking cash.");
@@ -2930,7 +2983,9 @@
              transaction — so the desk can correct the figure and try again
              instead of having to undo a half-recorded extension. */
           if (err && err.status === 403) {
-            showError("You do not have permission to extend a stay and take payment for it. Ask a manager or administrator.");
+            showError(onCredit
+              ? "You do not have permission to extend a stay on credit. Ask a manager or administrator."
+              : "You do not have permission to extend a stay and take payment for it. Ask a manager or administrator.");
           } else if (!err || !err.status || err.status >= 500 || err.status === 408 || err.status === 429) {
             showError("The extension outcome is unknown. Check the booking and payment records before retrying with the same details; do not take cash again.");
           } else {

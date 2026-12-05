@@ -204,7 +204,7 @@ class EnquiryLifecycleRegressionTests(BaseAPITestCase):
 
     def test_unimplemented_action_routes_stay_unrouted(self):
         self.auth(self.manager)
-        for action in ("acknowledge", "resolve", "reply"):
+        for action in ("acknowledge", "resolve"):
             response = self.client.post(
                 f"/api/admin/enquiries/{self.enquiry.pk}/{action}/", {}, format="json"
             )
@@ -212,3 +212,17 @@ class EnquiryLifecycleRegressionTests(BaseAPITestCase):
                 response.status_code, 404,
                 f"enquiry {action} is not part of the contract; the UI uses PATCH",
             )
+
+    def test_the_reply_action_is_now_part_of_the_contract(self):
+        """2026-12-04 (issue 1): replying by email is a real staff action.
+
+        This route deliberately CHANGED contract: previously the UI was expected
+        to answer enquiries with a PATCH that recorded no email. The desk now
+        sends the reply from the Enquiries page, so ``reply/`` must exist and
+        must reject an empty body as a validation problem rather than 404.
+        """
+        self.auth(self.manager)
+        response = self.client.post(
+            f"/api/admin/enquiries/{self.enquiry.pk}/reply/", {}, format="json"
+        )
+        self.assertEqual(response.status_code, 400, response.data)

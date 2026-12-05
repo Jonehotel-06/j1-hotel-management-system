@@ -340,6 +340,20 @@ class BookingExtension(TimeStampedModel):
     notes = models.CharField(max_length=255, blank=True, default="")
     status = models.CharField(max_length=20, choices=Status.choices,
                               default=Status.CONFIRMED, db_index=True)
+    # --- Extension on credit (issue 5) -------------------------------------
+    # An approved extension that was NOT paid for at the desk. ``amount_paid``
+    # stays 0.00 (there is no payment and no fake one is created); the extra
+    # nights are a receivable on the guest's folio, evidenced by this ledger
+    # entry, and are collected later through the folio settlement workflow.
+    on_credit = models.BooleanField(
+        default=False, db_index=True,
+        help_text="Extension billed to the guest's folio on credit; payment is collected later.",
+    )
+    charge_transaction = models.ForeignKey(
+        "finance.FinancialTransaction", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="extension_charges",
+        help_text="The folio receivable posted for an extension on credit.",
+    )
 
     class Meta:
         ordering = ["-created_at"]

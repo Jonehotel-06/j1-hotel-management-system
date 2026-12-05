@@ -17,6 +17,8 @@ from .serializers import (
     CancellationActionSerializer,
     EnquiryAdminSerializer,
     EnquiryCreateSerializer,
+    EnquiryReplyHistorySerializer,
+    EnquiryReplySerializer,
     PublicCancellationStatusSerializer,
 )
 from . import services
@@ -153,6 +155,87 @@ class EnquiryAdminDetailView(generics.RetrieveUpdateAPIView):
                        changes={"status": [before["status"], instance.status]}, request=request)
         attach_refund_summaries_to_enquiries([instance])
         return success_response(self.get_serializer(instance).data, message="Enquiry updated.")
+
+
+@extend_schema(tags=["Admin · Enquiries"], summary="Reply to the guest by email")
+class EnquiryReplyView(APIView):
+    """Send a staff-written reply to the guest who submitted this enquiry.
+
+    Authorisation is the enquiry-queue permission the rest of the page already
+    uses (``IsEnquiryStaff``), so a role that cannot read the queue cannot mail
+    a guest either. The recipient is taken from the stored enquiry — never from
+    the request body — and the response only reports "sent" when the email
+    provider actually accepted the message; a delivery failure is answered as a
+    failure with a safe reason so the desk can retry deliberately.
+    """
+
+    permission_classes = [IsEnquiryStaff]
+    serializer_class = EnquiryReplySerializer
+
+    def get(self, request, pk):
+        """Reply history for this enquiry (who answered, when, and outcome)."""
+        enquiry = Enquiry.objects.filter(pk=pk).first()
+        if enquiry is None:
+            raise NotFound("This enquiry no longer exists.")
+        rows = services.enquiry_reply_history(enquiry)
+        return success_response(EnquiryReplyHistorySerializer(rows, many=True).data)
+
+    def post(self, request, pk):
+        serializer = EnquiryReplySerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        idempotency_key = (
+            data.get("idempotency_key")
+            or request.headers.get("Idempotency-Key", "")
+        )
+        outcome = services.reply_to_enquiry(
+            enquiry_id=pk,
+            staff_user=request.user,
+            subject=data.get("subject", ""),
+            message=data["message"],
+            request=request,
+            idempotency_key=idempotency_key,
+        )
+        payload = {
+            "sent": outcome["sent"],
+            "idempotent": outcome["idempotent"],
+            "recipient": outcome["recipient"],
+            "subject": outcome["subject"],
+            "email_log_id": outcome["email_log_id"],
+            "delivery_status": outcome["status"],
+        }
+        if not outcome["sent"]:
+            # Never report success for an email the provider did not accept.
+            # A 200 with an explicit ``sent: false`` (and the logged reason) is
+            # used deliberately instead of a 5xx: the compose window must stay
+            # usable so the desk can retry, and the shared API client treats a
+            # 5xx as an unknown outcome. `sent` is the authority, and it is
+            # never true unless the provider accepted the message.
+            payload["error"] = outcome["error"]
+            return success_response(
+                payload,
+                message=(
+                    "The reply was NOT sent: the email provider rejected or could not "
+                    "deliver it. The failure was recorded against this enquiry; retry "
+                    "when the provider is reachable."
+                ),
+                status=status.HTTP_200_OK,
+            )
+        enquiry = Enquiry.objects.select_related(
+            "related_booking", "related_booking__guest", "related_booking__room_type",
+            "related_payment", "processed_by",
+        ).get(pk=pk)
+        payload["enquiry"] = EnquiryAdminSerializer(
+            enquiry, context={"request": request}
+        ).data
+        payload["history"] = EnquiryReplyHistorySerializer(
+            services.enquiry_reply_history(enquiry), many=True
+        ).data
+        return success_response(
+            payload,
+            message=f"Reply sent to {outcome['recipient']}.",
+            status=status.HTTP_200_OK,
+        )
 
 
 class _CancellationActionView(APIView):

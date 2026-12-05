@@ -123,6 +123,34 @@
               <div class="field"><label class="field-label" for="enq-customer-note">Paystack customer note <span class="muted">(optional)</span></label><textarea class="textarea" id="enq-customer-note" rows="2" placeholder="Short note shown with the Paystack refund request"></textarea></div>
               <div class="field"><label class="field-label" for="enq-merchant-note">Paystack merchant note <span class="muted">(optional)</span></label><textarea class="textarea" id="enq-merchant-note" rows="2" placeholder="Internal Paystack note"></textarea></div>
             </div>
+            <!-- Staff email reply (issue 1). The recipient is always the
+                 address stored on the enquiry; the server ignores any attempt
+                 to redirect it. -->
+            <div class="card card-pad" data-enq-reply-panel hidden style="margin:1rem 0 0;">
+              <h4 class="h4" style="margin:0 0 0.25rem;">Reply by email</h4>
+              <p class="caption" style="margin:0 0 0.75rem;">Sends to <strong data-enq-reply-to>—</strong>. The guest receives your message from the hotel's configured email account.</p>
+              <form data-enq-reply-form novalidate>
+                <div class="field"><label class="field-label" for="enq-reply-subject">Subject</label>
+                  <input class="input" id="enq-reply-subject" type="text" maxlength="200" data-enq-reply-subject autocomplete="off">
+                </div>
+                <div class="field"><label class="field-label" for="enq-reply-message">Message</label>
+                  <textarea class="textarea" id="enq-reply-message" rows="6" maxlength="8000" data-enq-reply-message placeholder="Write your reply to the guest…"></textarea>
+                  <div class="hint">Plain text. Line breaks are preserved and the guest's original message is quoted below your reply.</div>
+                </div>
+                <div class="field-error" data-enq-reply-error style="display:none;"></div>
+                <div class="alert alert-success" data-enq-reply-success role="status" hidden style="margin-bottom:0.75rem;"></div>
+                <div style="display:flex;gap:0.6rem;justify-content:flex-end;align-items:center;">
+                  <span class="caption" data-enq-reply-status role="status" aria-live="polite"></span>
+                  <button class="btn btn-accent" type="submit" data-enq-reply-send>
+                    <span data-icon="mail" data-size="16"></span> Send email reply
+                  </button>
+                </div>
+              </form>
+              <details data-enq-reply-history-wrap hidden style="margin-top:0.85rem;">
+                <summary class="caption" style="cursor:pointer;">Previous replies to this guest</summary>
+                <div data-enq-reply-history style="margin-top:0.5rem;"></div>
+              </details>
+            </div>
             <div class="field-error" data-enq-error style="display:none;"></div>
             <div data-cancel-actions style="display:flex;gap:0.6rem;justify-content:flex-end;flex-wrap:wrap;margin-top:1.25rem;"></div>
             <div style="display:flex;gap:0.6rem;justify-content:flex-end;margin-top:0.75rem;"><button class="btn btn-outline" type="button" data-enq-close>Close</button><button class="btn btn-accent" type="button" data-enq-save>Save notes/status</button></div>
@@ -247,6 +275,7 @@
     var cn=document.getElementById("enq-customer-note"); if(cn) cn.value=e.related_booking_detail?('Refund for cancelled booking '+e.related_booking_detail.booking_reference):'';
     var mn=document.getElementById("enq-merchant-note"); if(mn) mn.value=e.cancellation_reference?('Cancellation request '+e.cancellation_reference):'';
     renderActionButtons(e);
+    resetReplyPanel(e);
     if(backdrop) backdrop.classList.add("open");
   }
   function closeModal(){ if(backdrop) backdrop.classList.remove("open"); current=null; }
@@ -272,6 +301,104 @@
   }
   var cancelActionsHolder=document.querySelector("[data-cancel-actions]");
   if(cancelActionsHolder) cancelActionsHolder.addEventListener("click",function(e){ var b=e.target.closest("[data-action]"); if(b) action(b.getAttribute("data-action")); });
+
+  /* ── Email reply (issue 1) ──────────────────────────────────────────────
+     The endpoint only reports "sent" after the email provider accepted the
+     message. A failure keeps the composed text in place so the desk can retry
+     with a NEW idempotency key (a retry with the old key would replay the
+     recorded failure instead of resending). */
+  var REPLY_RETRY_KEY="";
+  function newReplyKey(){
+    return "enq-reply-"+((window.crypto && window.crypto.randomUUID)
+      ? window.crypto.randomUUID()
+      : Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,10));
+  }
+  function replyErr(msg){
+    var box=document.querySelector("[data-enq-reply-error]");
+    if(!box) return;
+    if(msg){ box.textContent=msg; box.style.display="block"; }
+    else { box.textContent=""; box.style.display="none"; }
+  }
+  function replyOk(msg){
+    var box=document.querySelector("[data-enq-reply-success]");
+    if(!box) return;
+    if(msg){ box.textContent=msg; box.hidden=false; }
+    else { box.textContent=""; box.hidden=true; }
+  }
+  function renderReplyHistory(rows){
+    var wrap=document.querySelector("[data-enq-reply-history-wrap]");
+    var box=document.querySelector("[data-enq-reply-history]");
+    if(!wrap||!box) return;
+    if(!rows||!rows.length){ wrap.hidden=true; box.innerHTML=""; return; }
+    wrap.hidden=false;
+    box.innerHTML=rows.map(function(r){
+      return '<div class="summary-row" style="align-items:flex-start;gap:0.5rem;">'+
+        '<span class="label" style="min-width:9rem;">'+JONE.esc(r.at?JONE.formatDateTime(r.at):"—")+'</span>'+
+        '<span class="value"><strong>'+JONE.esc(r.sent?"Sent":"Not sent")+'</strong> · '+JONE.esc(r.recipient||"—")+
+        (r.staff_email?' · by '+JONE.esc(r.staff_email):'')+
+        '<br><span class="caption">'+JONE.esc(r.subject||"")+'</span>'+
+        (r.error?'<br><span class="caption" style="color:var(--color-danger,#c53030);">'+JONE.esc(r.error)+'</span>':'')+
+        '</span></div>';
+    }).join("");
+  }
+  async function loadReplyHistory(id){
+    try{ var res=await window.API.get("/api/admin/enquiries/"+encodeURIComponent(id)+"/reply/");
+      var rows=(res&&res.data)||[]; renderReplyHistory(rows); }
+    catch(_){ renderReplyHistory([]); }
+  }
+  function resetReplyPanel(e){
+    var panel=document.querySelector("[data-enq-reply-panel]");
+    if(!panel) return;
+    var address=String((e&&e.email)||"").trim();
+    panel.hidden=!address;
+    var to=document.querySelector("[data-enq-reply-to]"); if(to) to.textContent=address||"—";
+    var subj=document.querySelector("[data-enq-reply-subject]");
+    if(subj) subj.value=e&&e.subject?("Re: "+String(e.subject).replace(/^re:\s*/i,"")):"";
+    var msg=document.querySelector("[data-enq-reply-message]"); if(msg) msg.value="";
+    var status=document.querySelector("[data-enq-reply-status]"); if(status) status.textContent="";
+    replyErr(""); replyOk("");
+    REPLY_RETRY_KEY=newReplyKey();
+    if(address) loadReplyHistory(e.id);
+  }
+  var replyForm=document.querySelector("[data-enq-reply-form]");
+  if(replyForm) replyForm.addEventListener("submit", async function(ev){
+    ev.preventDefault();
+    if(!current||!current.id) return;
+    var sendBtn=document.querySelector("[data-enq-reply-send]");
+    var statusEl=document.querySelector("[data-enq-reply-status]");
+    var subject=String((document.querySelector("[data-enq-reply-subject]")||{}).value||"").trim();
+    var message=String((document.querySelector("[data-enq-reply-message]")||{}).value||"").trim();
+    replyErr(""); replyOk("");
+    if(message.length<2){ replyErr("Write a reply message before sending."); return; }
+    if(!String(current.email||"").trim()){ replyErr("This enquiry has no guest email address, so a reply cannot be sent."); return; }
+    if(!JONE.guardSubmit(sendBtn)) return;
+    if(statusEl) statusEl.textContent="Sending…";
+    try{
+      var payload={ subject:subject, message:message, idempotency_key:REPLY_RETRY_KEY };
+      var res=await window.API.post("/api/admin/enquiries/"+encodeURIComponent(current.id)+"/reply/", payload);
+      var data=(res&&res.data)||{};
+      if(data.sent===false){
+        replyErr(data.error||"The email was not sent. The failure was logged; retry when the provider is reachable.");
+        REPLY_RETRY_KEY=newReplyKey();  // a deliberate retry must be a NEW attempt
+        if(statusEl) statusEl.textContent="Not sent";
+        JONE.ui.toast("The reply was not sent. See the message above.","error");
+      } else {
+        var to=data.recipient||current.email;
+        replyOk("Reply sent to "+to+"."+((data.idempotent)?" (already sent — not resent)":""));
+        if(statusEl) statusEl.textContent="Sent";
+        if(data.enquiry) current=data.enquiry;
+        var msgBox=document.querySelector("[data-enq-reply-message]"); if(msgBox) msgBox.value="";
+        REPLY_RETRY_KEY=newReplyKey();
+        renderReplyHistory(data.history||[]);
+        JONE.ui.toast((res&&res.message)||"Reply sent.","success");
+        load(state.page);
+      }
+    }catch(err){
+      replyErr(formatErrorMessage(err,"The reply could not be sent."));
+      REPLY_RETRY_KEY=newReplyKey();
+      if(statusEl) statusEl.textContent="";
+    }finally{ JONE.releaseGuard(sendBtn); }
+  });
 
   var save=document.querySelector("[data-enq-save]");
   if(save) save.addEventListener("click", async function(){

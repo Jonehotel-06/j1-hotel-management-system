@@ -144,6 +144,15 @@ def _snapshot_line(*, raw_line: Mapping, currency: str, service_areas=None) -> d
 
 def _room_service_context(*, stay, folio=None, actor=None):
     stay = Stay.objects.select_for_update().select_related("booking", "guest").get(pk=stay.pk)
+    # Issue 4: one shared eligibility rule decides who may be charged to a
+    # room. A future reservation, a cancelled/no-show booking, a checked-out
+    # guest or a stale in-house row cannot receive a room-service order even if
+    # its stay id is posted directly to this endpoint.
+    from apps.bookings.services.guest_eligibility import is_eligible_stay
+
+    eligible, reason = is_eligible_stay(stay)
+    if not eligible:
+        raise ValidationError({"stay": reason})
     if stay.status != Stay.Status.IN_HOUSE:
         raise ValidationError("Room-service orders require an in-house stay.")
     main_folio, _ = get_or_create_main_folio_for_stay(stay=stay, actor=actor)
@@ -827,6 +836,14 @@ def _post_order_charge(*, order, actor):
         stay = Stay.objects.select_for_update().get(pk=order.stay_id)
         if stay.status != Stay.Status.IN_HOUSE:
             raise ValidationError("Room-service charge requires the guest to remain in house.")
+        # Issue 4 defence in depth: an order drafted earlier must not be billed
+        # to a folio once the guest has left (checked out, cancelled, or an
+        # in-house row whose rooms were all released).
+        from apps.bookings.services.guest_eligibility import is_eligible_stay
+
+        eligible, reason = is_eligible_stay(stay)
+        if not eligible:
+            raise ValidationError({"stay": reason})
         folio = Folio.objects.select_for_update().get(pk=order.folio_id)
         if folio.status != Folio.Status.OPEN:
             raise ValidationError("Room-service charge requires an open folio.")

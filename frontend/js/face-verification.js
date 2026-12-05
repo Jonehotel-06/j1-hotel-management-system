@@ -42,6 +42,26 @@
   var LIVENESS_SAMPLE_INTERVAL_MS = 130;
   var LIVENESS_MAX_CAPTURE_MS = 10000;
 
+  /* Camera readiness: the desk camera (often a USB webcam behind a bright
+     reception window) takes a few hundred milliseconds to settle its auto
+     exposure. Sampling the detector in that window produced the reported
+     "requested motion was not clear enough" with no technical cause — the
+     frames were simply black or blown out. */
+  var CAMERA_SETTLE_MIN_MS = 450;
+  var CAMERA_SETTLE_MAX_MS = 2200;
+  var CAMERA_SETTLE_EXPOSURE_TARGET = 118;   // mean luma 0-255 we consider usable
+  var CAMERA_SETTLE_EXPOSURE_TOLERANCE = 46;
+  var CAMERA_FRAME_RETRY_LIMIT = 12;
+
+  /* Luminance gates. Deliberately wide: normal indoor reception lighting with
+     a window behind the guest easily reaches 200+, and a dim evening desk is
+     often 45-70. Only a genuinely unusable frame (near-black / fully blown
+     out) is refused, and each refusal says WHICH problem it is. */
+  var MIN_LUMA = 28;              // darker than this = no usable facial detail
+  var MAX_LUMA = 244;             // brighter than this = blown-out highlights
+  var MAX_CLIPPED_RATIO = 0.55;   // share of pixels at 250+ before it is "overexposed"
+  var MIN_FACE_LUMA = 18;         // mean luma inside the face box
+
   var _loadPromise = null;
   var _modelsReady = false;
   var _activeStreams = [];
@@ -184,6 +204,224 @@
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("pagehide", stopAllStreams);
     window.addEventListener("beforeunload", stopAllStreams);
+  }
+
+  /* ── Camera readiness, exposure and frame-quality diagnostics ─────────────
+     All of these are pure/side-effect free apart from reading the video
+     element, so the quality logic can be unit-tested in a browser harness.
+  ───────────────────────────────────────────────────────────────────────── */
+
+  /** True once the element really has decoded frames (not just a stream). */
+  function videoFrameReady(videoEl) {
+    if (!videoEl) return false;
+    return (
+      Number(videoEl.readyState) >= 2 &&
+      Number(videoEl.videoWidth) > 0 &&
+      Number(videoEl.videoHeight) > 0
+    );
+  }
+
+  /** Resolve when the video element has usable frames, or after `timeoutMs`. */
+  function waitForVideoFrames(videoEl, timeoutMs) {
+    var limit = Number(timeoutMs) || 4000;
+    if (videoFrameReady(videoEl)) return Promise.resolve(true);
+    return new Promise(function (resolve) {
+      var done = false;
+      function finish(value) {
+        if (done) return;
+        done = true;
+        clearInterval(poll);
+        clearTimeout(timer);
+        if (videoEl) {
+          videoEl.removeEventListener("loadeddata", onReady);
+          videoEl.removeEventListener("playing", onReady);
+        }
+        resolve(value);
+      }
+      function onReady() {
+        if (videoFrameReady(videoEl)) finish(true);
+      }
+      var poll = setInterval(onReady, 120);
+      var timer = setTimeout(function () {
+        finish(videoFrameReady(videoEl));
+      }, limit);
+      if (videoEl) {
+        videoEl.addEventListener("loadeddata", onReady);
+        videoEl.addEventListener("playing", onReady);
+      }
+      onReady();
+    });
+  }
+
+  /**
+   * Try to switch the camera into a well-exposed mode.
+   *
+   * Preference order: continuous auto-exposure (what a desk camera wants) then
+   * a manual default. Browsers that do not support either simply ignore the
+   * call, which is why the result is advisory only — the software-side
+   * luminance checks below always run.
+   */
+  async function prepareCameraExposure(stream) {
+    var report = { auto: false, mode: "", track: null };
+    if (!stream || typeof stream.getVideoTracks !== "function") return report;
+    var track = stream.getVideoTracks()[0];
+    report.track = track || null;
+    if (!track || typeof track.getCapabilities !== "function") return report;
+    var capabilities = {};
+    try {
+      capabilities = track.getCapabilities() || {};
+    } catch (_) {
+      capabilities = {};
+    }
+    var modes = capabilities.exposureMode;
+    var applied = [];
+    async function apply(settings) {
+      try {
+        await track.applyConstraints({ advanced: [settings] });
+        applied.push(Object.keys(settings)[0] || "");
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    if (Array.isArray(modes) && modes.indexOf("continuous") !== -1) {
+      if (await apply({ exposureMode: "continuous" })) {
+        report.auto = true;
+        report.mode = "continuous";
+      }
+    }
+    if (!report.auto && Array.isArray(modes) && modes.indexOf("manual") !== -1) {
+      if (await apply({ exposureMode: "manual" })) {
+        report.mode = "manual";
+      }
+    }
+    // Some cameras expose brightness/backlight compensation instead. These are
+    // best-effort: a rejection is normal and never fatal.
+    if (capabilities.brightness) await apply({ brightness: 128 });
+    if (capabilities.backlightCompensation) await apply({ backlightCompensation: true });
+    return report;
+  }
+
+  /**
+   * Mean luminance (0-255) and clipped-highlight share of a video frame.
+   *
+   * Sampled on a small 64x48 canvas so this costs ~3k pixels per call — cheap
+   * enough to run on every capture attempt, which is what makes an exposure
+   * problem REPORTED instead of silent.
+   */
+  function measureFrameLuminance(videoEl, box) {
+    if (!videoFrameReady(videoEl)) return null;
+    var canvas = document.createElement("canvas");
+    var width = 64;
+    var height = 48;
+    canvas.width = width;
+    canvas.height = height;
+    var context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return null;
+    var sx = 0;
+    var sy = 0;
+    var sw = videoEl.videoWidth;
+    var sh = videoEl.videoHeight;
+    if (box && box.width > 0 && box.height > 0) {
+      // Measure the FACE, not the bright window behind it.
+      var pad = 0.18;
+      sx = Math.max(0, Number(box.x) - box.width * pad);
+      sy = Math.max(0, Number(box.y) - box.height * pad);
+      sw = Math.min(videoEl.videoWidth - sx, box.width * (1 + pad * 2));
+      sh = Math.min(videoEl.videoHeight - sy, box.height * (1 + pad * 2));
+    }
+    if (!(sw > 0 && sh > 0)) return null;
+    try {
+      context.drawImage(videoEl, sx, sy, sw, sh, 0, 0, width, height);
+    } catch (_) {
+      return null;
+    }
+    var data;
+    try {
+      data = context.getImageData(0, 0, width, height).data;
+    } catch (_) {
+      return null;
+    }
+    var total = 0;
+    var clipped = 0;
+    var count = 0;
+    for (var i = 0; i < data.length; i += 4) {
+      // Rec. 601 luma — the same weighting the human eye uses.
+      var luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      total += luma;
+      if (data[i] >= 250 && data[i + 1] >= 250 && data[i + 2] >= 250) clipped += 1;
+      count += 1;
+    }
+    if (!count) return null;
+    return {
+      luma: total / count,
+      clipped: clipped / count,
+      width: sw,
+      height: sh,
+    };
+  }
+
+  /**
+   * Judge one measured frame. Returns ``{ok:true}`` or an actionable reason.
+   *
+   * This is the piece the camera never had: a brightness failure now says
+   * "too dark / overexposed" with advice, instead of surfacing as "the
+   * requested motion was not clear enough" with no way forward.
+   */
+  function classifyLighting(measurement) {
+    if (!measurement) return { ok: true };
+    var luma = Number(measurement.luma);
+    if (luma < MIN_LUMA) {
+      return {
+        ok: false,
+        reason: "TOO_DARK",
+        message:
+          "The camera image is too dark to read a face. Turn on the desk light, " +
+          "face away from a dark background, or move closer to the lamp.",
+      };
+    }
+    if (luma > MAX_LUMA && Number(measurement.clipped) > MAX_CLIPPED_RATIO) {
+      return {
+        ok: false,
+        reason: "OVEREXPOSED",
+        message:
+          "The camera image is overexposed (washed out). Do not sit with a bright " +
+          "window or lamp directly behind you \u2014 face the light instead.",
+      };
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Wait for the camera's auto-exposure to settle before sampling.
+   *
+   * Reads a few luminance samples until the value is inside the usable band (or
+   * stops improving), bounded by CAMERA_SETTLE_MAX_MS so the modal can never
+   * hang. Returns the last measurement so the UI can explain an unusable feed.
+   */
+  async function waitForCameraExposure(videoEl, onProgress) {
+    var started = performance.now();
+    var best = null;
+    var stable = 0;
+    while (performance.now() - started < CAMERA_SETTLE_MAX_MS) {
+      if (!videoFrameReady(videoEl)) {
+        await new Promise(function (r) { window.setTimeout(r, 120); });
+        continue;
+      }
+      var measurement = measureFrameLuminance(videoEl);
+      if (measurement) {
+        best = measurement;
+        var distance = Math.abs(measurement.luma - CAMERA_SETTLE_EXPOSURE_TARGET);
+        if (distance <= CAMERA_SETTLE_EXPOSURE_TOLERANCE) stable += 1;
+        else stable = 0;
+        if (typeof onProgress === "function") onProgress(measurement);
+        if (stable >= 2 && performance.now() - started >= CAMERA_SETTLE_MIN_MS) {
+          return best;
+        }
+      }
+      await new Promise(function (r) { window.setTimeout(r, 120); });
+    }
+    return best;
   }
 
   function classifyCameraError(err) {
@@ -939,6 +1177,32 @@
           }
           videoEl.srcObject = stream;
           await videoEl.play().catch(function () {});
+          /* Issue 3: ask for continuous auto-exposure and wait until the
+             element is actually producing frames before the detector is
+             pointed at it. Sampling a settling camera is what produced
+             unexplained "motion was not clear enough" rejections. */
+          await prepareCameraExposure(stream);
+          var framesReady = await waitForVideoFrames(videoEl, 4000);
+          if (!framesReady) {
+            setStatus(
+              "The camera connected but is not sending images yet. Check that no other " +
+                "application is using it, then press Retry.",
+              "error"
+            );
+            retryBtn.hidden = false;
+            return;
+          }
+          if (settled) return;
+          setStatus("Adjusting camera exposure…", "info");
+          var exposure = await waitForCameraExposure(videoEl);
+          var lighting = classifyLighting(exposure);
+          if (!lighting.ok) {
+            /* Not fatal: the desk may fix the light. Say exactly what is wrong
+               now instead of failing later with a motion message. */
+            setStatus(lighting.message, "error");
+            retryBtn.hidden = false;
+            return;
+          }
         } catch (camErr) {
           var info = classifyCameraError(camErr);
           setStatus(info.title + " — " + info.message, "error");
@@ -994,6 +1258,18 @@
               height: videoEl.videoHeight || 480,
             };
             var check = validateDetectionFrame(detections, frameSize);
+            if (check.ok) {
+              /* Judge the exposure of the FACE, not the whole frame, so a bright
+                 window behind the guest is not mistaken for a lighting fault
+                 and a genuinely dark face is not mistaken for a bad scan. */
+              var faceBox = (check.box || (check.detection && check.detection.box)) || null;
+              var lighting = classifyLighting(measureFrameLuminance(videoEl, faceBox || check));
+              if (!lighting.ok) {
+                lastErrorMsg = lighting.message;
+                setStatus(lighting.message, "error");
+                check = { ok: false, reason: lighting.reason, message: lighting.message };
+              }
+            }
             if (check.ok) {
               validSamples.push(check);
               updateProgress(validSamples.length);
@@ -1103,6 +1379,15 @@
             };
             var check = validateDetectionFrame(detections, frameSize);
             if (check.ok) {
+              /* Same exposure gate as the enrolment loop: an unusable frame must
+                 never be banked as a liveness sample, or the server rejects the
+                 whole motion and the desk is told the movement was unclear. */
+              var lighting = classifyLighting(measureFrameLuminance(videoEl, check));
+              if (!lighting.ok) {
+                check = { ok: false, reason: lighting.reason, message: lighting.message };
+              }
+            }
+            if (check.ok) {
               var previous = rawFrames.length ? rawFrames[rawFrames.length - 1] : null;
               var metrics = sampleChallengeMetrics(check, previous);
               metrics.t = performance.now() - startedAt;
@@ -1186,10 +1471,20 @@
           });
           return;
         }
+        /* Issue 3: the old wording bolted "The requested motion was not clear
+           enough." in front of EVERY failure, including "too dark", "no face"
+           and camera problems. That is the modal in the report: it blamed the
+           guest's motion for a lighting/capture fault and gave no way forward.
+           Now the specific, actionable reason is shown on its own, and the
+           motion hint is added only when the motion really was the problem. */
+        var failureText = String(lastError || "").trim();
+        var motionProblem =
+          !failureText || /motion|blink|turn|nod|smile|gesture|steady|movement/i.test(failureText);
         setStatus(
-          rawFrames.length
-            ? "The requested motion was not clear enough. " + lastError
-            : lastError,
+          motionProblem && failureText
+            ? "The requested motion was not clear enough. " + failureText
+            : failureText ||
+                "The secure capture did not complete. Check the lighting and try again.",
           "error"
         );
         scanning = false;
@@ -1793,6 +2088,16 @@
     REQUIRED_VALID_FRAMES: REQUIRED_VALID_FRAMES,
     ensureModelsLoaded: ensureModelsLoaded,
     classifyCameraError: classifyCameraError,
+    /* Issue 3 — exposure/readiness helpers, exposed so the browser tests can
+       exercise the exact decision logic the camera uses. */
+    classifyLighting: classifyLighting,
+    measureFrameLuminance: measureFrameLuminance,
+    videoFrameReady: videoFrameReady,
+    waitForVideoFrames: waitForVideoFrames,
+    waitForCameraExposure: waitForCameraExposure,
+    prepareCameraExposure: prepareCameraExposure,
+    MIN_LUMA: MIN_LUMA,
+    MAX_LUMA: MAX_LUMA,
     validateLandmarksGeometry: validateLandmarksGeometry,
     validateDescriptor: validateDescriptor,
     validateDetectionFrame: validateDetectionFrame,
