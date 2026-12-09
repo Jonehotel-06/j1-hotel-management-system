@@ -87,7 +87,16 @@ def _order_captured_amount_subquery():
 
 def _order_queryset():
     return (
-        PosOrder.objects.select_related("stay", "folio", "created_by", "charge_transaction", "table_session__table", "service_request")
+        PosOrder.objects.select_related(
+            "stay", "folio", "created_by", "charge_transaction",
+            "table_session__table", "service_request",
+            # The list serializer renders the cashier's department (and falls
+            # back to the staff profile's employee code), so the profile has to
+            # travel with the row. Without this the POS list issued one extra
+            # query per order — the N+1 `test_query_efficiency` reports as
+            # "1.00 queries per rendered row".
+            "created_by__staff_profile",
+        )
         .annotate(
             line_count=Count("lines"),
             captured_amount=Coalesce(
