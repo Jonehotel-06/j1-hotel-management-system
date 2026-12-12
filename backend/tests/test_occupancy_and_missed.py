@@ -116,6 +116,43 @@ class OccupancyCalendarTests(BaseAPITestCase):
         for key in payload["data"]["days"]:
             self.assertTrue(key.startswith(f"{self.start.year:04d}-{self.start.month:02d}"))
 
+
+    def test_current_occupancy_summary_deduplicates_rooms_and_separates_reservations(self):
+        from django.utils import timezone
+        from apps.stays.models import Stay, StayRoom
+        from apps.rooms.models import Room
+        today = hotel_today()
+        occupied_room = make_room(self.room_type, "C104", status=Room.Status.AVAILABLE)
+        reservation_room = make_room(self.room_type, "C105", status=Room.Status.RESERVED)
+        stay_booking = make_booking(self.guest, self.room_type, rooms=[occupied_room],
+                                    check_in=today, check_out=today + timedelta(days=1),
+                                    status=Booking.Status.CHECKED_IN)
+        now = timezone.now()
+        stay = Stay.objects.create(reference="OCC-SUMMARY-STAY", booking=stay_booking, guest=self.guest,
+                                   status=Stay.Status.IN_HOUSE, expected_arrival=today,
+                                   expected_departure=today + timedelta(days=1), business_date=today,
+                                   actual_check_in_at=now)
+        StayRoom.objects.create(stay=stay, room=occupied_room,
+                                booking_room=stay_booking.room_assignments.first(),
+                                actual_check_in_at=now, assigned_at=now)
+        make_booking(self.guest, self.room_type, rooms=[reservation_room], check_in=today,
+                     check_out=today + timedelta(days=1), status=Booking.Status.CONFIRMED)
+        response = self.client.get("/api/admin/bookings/occupancy-summary/")
+        self.assertEqual(response.status_code, 200, response.data)
+        summary = response.data["data"]
+        self.assertEqual(summary["occupied_room_count"], 1)
+        self.assertEqual(summary["reservation_room_count"], 1)
+        self.assertNotIn("C105", summary["occupied_rooms"])
+        self.assertNotIn("C104", summary["available_rooms"])
+        self.assertEqual(summary["total_active_rooms"], 5)
+
+    def test_general_manager_can_read_current_occupancy_summary(self):
+        manager = make_staff("cal.manager@staff.dev", role=User.Role.GENERAL_MANAGER)
+        self.auth(manager)
+        response = self.client.get("/api/admin/bookings/occupancy-summary/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["data"]["total_active_rooms"], 3)
+
     def test_month_is_validated(self):
         self.assertEqual(self.client.get(CALENDAR, {"month": 13, "year": 2026}).status_code, 400)
         self.assertEqual(self.client.get(CALENDAR, {"month": "abc"}).status_code, 400)

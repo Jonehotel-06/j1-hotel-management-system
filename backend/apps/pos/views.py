@@ -342,7 +342,12 @@ def _order_detail_queryset():
 
 
 def _get_order(reference, *, detail=False):
-    order = (_order_detail_queryset() if detail else _order_queryset()).filter(reference=reference).first()
+    # Retail Mini Mart sales are administered by the Mini Mart subsystem, even
+    # though legacy-compatible records share POS ledger models. A guessed or
+    # copied POS order URL must never retrieve or mutate a retail sale.
+    order = (_order_detail_queryset() if detail else _order_queryset()).exclude(
+        metadata__minimart=True,
+    ).filter(reference=reference).first()
     if order is None:
         raise NotFound("POS order not found.")
     return order
@@ -1097,7 +1102,9 @@ class PosOrderListCreateView(APIView):
     pagination_class = StandardPagination
 
     def get(self, request):
-        queryset = _order_queryset().filter(mode__in=_allowed_order_modes(request.user))
+        queryset = _order_queryset().filter(mode__in=_allowed_order_modes(request.user)).exclude(
+            metadata__minimart=True,
+        )
         if mode := (request.query_params.get("mode") or "").strip().upper():
             if mode not in PosOrder.Mode.values:
                 from rest_framework.exceptions import ValidationError

@@ -18,6 +18,8 @@
       { label: "Bookings", href: "bookings.html", icon: "calendar", view: "bookings" },
       { label: "Availability", href: "availability.html", icon: "grid", view: "availability" },
       { label: "Occupancy", href: "occupancy.html", icon: "calendar", view: "occupancy" },
+      { label: "Rooms Inspection", href: "rooms-inspection.html", icon: "clipboard", view: "rooms-inspection", capabilities: ["rooms_inspection.view"] },
+      { label: "Inspection Reports", href: "room-inspection-reports.html", icon: "fileText", view: "room-inspection-reports", capabilities: ["rooms_inspection.review"] },
       { label: "Check-in", href: "check-in.html", icon: "logOut", view: "check-in" },
       { label: "Check-out", href: "check-out.html", icon: "logOut", view: "check-out" },
       { label: "Missed bookings", href: "missed-bookings.html", icon: "userX", view: "missed-bookings" },
@@ -139,7 +141,9 @@
     "bookings.html": { roles: FRONT_DESK },
     "booking-details.html": { roles: FRONT_DESK },
     "availability.html": { roles: FRONT_DESK },
-    "occupancy.html": { roles: FRONT_DESK },
+    "occupancy.html": { roles: ["admin", "general_manager", "receptionist"] },
+    "rooms-inspection.html": { capabilities: ["rooms_inspection.view"] },
+    "room-inspection-reports.html": { capabilities: ["rooms_inspection.review"] },
     "check-in.html": { roles: FRONT_DESK },
     "check-out.html": { roles: FRONT_DESK },
     "missed-bookings.html": { roles: FRONT_DESK },
@@ -230,6 +234,9 @@
     /* A public site page is open by definition — hiding "Sign out" from a
        staff member whose department is refused elsewhere would be absurd. */
     if (rule.public) return true;
+    if (Array.isArray(rule.capabilities)) {
+      return typeof auth.hasAnyCapability === "function" && auth.hasAnyCapability(rule.capabilities);
+    }
     const roles = rule.everyone ? (auth.OPERATIONAL_ROLES || []) : (rule.roles || []);
     return roles.length > 0 && auth.hasAnyRole(roles);
   }
@@ -242,12 +249,12 @@
     /* The entry's own gate AND the target page's gate. A menu entry must never
        point a department at a page that will refuse it. */
     if (!canOpenPage(it.href)) return false;
-    /* ISSUE #6 FIX: capabilities refine what a user can DO on a page and are
-       enforced server-side for each action. canOpenPage (roles) is the gate
-       for showing the navigation link. A missing client-side capability must
-       not hide a sidebar link that the role gate already allows — the page
-       itself enforces capability checks. Do not return early on capabilities
-       alone; fall through to entry-level role checks instead. */
+    /* The access registry remains the page/audience gate. Once the signed-in
+       capability snapshot is loaded, an entry that declares capabilities is
+       hidden when the user has none of them; backend endpoints still enforce
+       every action independently. */
+    if (Array.isArray(it.capabilities) && auth.state && auth.state.capabilitiesLoaded &&
+        typeof auth.hasAnyCapability === "function" && !auth.hasAnyCapability(it.capabilities)) return false;
     if (it.role && !(auth.hasRole && auth.hasRole(it.role))) return false;
     if (it.minRole && !(auth.hasRole && auth.hasRole(it.minRole))) return false;
     if (it.roles && !(auth.hasAnyRole && auth.hasAnyRole(it.roles))) return false;

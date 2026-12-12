@@ -100,6 +100,9 @@ CAPABILITY_DEFINITIONS = (
     ("audit.view", "View audit records", "Security", "View immutable audit history."),
     ("terminal.manage", "Manage workstation registry", "Security", "Register, label, and deactivate informational workstations."),
     ("service_qr.manage", "Manage guest service QR links", "Guest services", "Create and revoke signed room/table service links."),
+    ("rooms_inspection.view", "View occupied rooms for inspection", "Rooms Inspection", "View room numbers and limited occupancy facts for room checks."),
+    ("rooms_inspection.report", "Submit room inspection reports", "Rooms Inspection", "Submit append-only inspection and suspected occupancy discrepancy reports."),
+    ("rooms_inspection.review", "Review room inspection reports", "Rooms Inspection", "Review inspection reports and update follow-up status only; grant explicitly per user."),
     ("settings.manage", "Manage hotel settings", "Administration", "Manage hotel-wide configuration."),
     ("sign_in.any_device", "Sign in from any device", "Identity",
      "Sign in, refresh a session and use operational screens from any device instead of only "
@@ -383,9 +386,24 @@ def capability_codes_for_user(user: "User") -> frozenset[str]:
         # can see. Any capability row that still exists stays honoured too.
         # This only decides WHICH codes an ADMIN account holds; every
         # server-side gate still runs on every request.
-        codes = frozenset(ALL_CAPABILITY_CODES) | frozenset(
+        codes = set(ALL_CAPABILITY_CODES) | set(
             Capability.objects.filter(is_active=True).values_list("code", flat=True)
         )
+        # Rooms Inspection is a separately delegated, sensitive workflow.
+        # Neither generic Administrator nor any other generic role implies
+        # these grants; individual auditable overrides are required.
+        codes = {code for code in codes if not code.startswith("rooms_inspection.")}
+        for effect, cap_code in (
+            UserCapabilityOverride.objects.filter(user=user, capability__is_active=True)
+            .values_list("effect", "capability__code")
+        ):
+            if not cap_code.startswith("rooms_inspection."):
+                continue
+            if effect == UserCapabilityOverride.Effect.GRANT:
+                codes.add(cap_code)
+            elif effect == UserCapabilityOverride.Effect.REVOKE:
+                codes.discard(cap_code)
+        codes = frozenset(codes)
     else:
         # Grants stay exactly what is on record for THIS role. One role per
         # department (apps.accounts.departments) is enforced at the assignment

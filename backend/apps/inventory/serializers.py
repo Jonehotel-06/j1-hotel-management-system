@@ -214,7 +214,7 @@ class StockItemSerializer(serializers.ModelSerializer):
             "id", "sku", "name", "category", "barcode", "item_type", "item_type_label", "base_unit",
             "stock_consumption_mode", "stock_consumption_mode_label",
             "base_unit_label", "pack_conversion_available", "units_per_pack",
-            "pack_price", "pack_cost", "reorder_level", "standard_cost", "currency",
+            "pack_price", "pack_cost", "reorder_level", "standard_cost", "unit_selling_price", "currency",
             "quantity_on_hand", "needs_reorder", "stock_state",
             "preferred_supplier", "preferred_supplier_name", "is_active", "notes",
             "direct_sale_menu_item", "direct_sale_menu_item_name", "direct_sale_menu_item_sku",

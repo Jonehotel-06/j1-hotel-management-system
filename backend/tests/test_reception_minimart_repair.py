@@ -326,3 +326,35 @@ class MiniMartConcurrencyTests(RetailFixtures,TransactionTestCase):
         self.assertEqual(self.balance(),3)
         self.assertEqual(MiniMartSale.objects.count(),1)
         self.assertEqual(PosTender.objects.count(),1)
+
+class MiniMartClassificationRegressionTests(RetailFixtures, BaseAPITestCase):
+    """Mini Mart records stay under retail APIs, not POS/Room Service collections."""
+    def setUp(self):
+        super().setUp()
+        self.retail_setup()
+        self.auth(self.staff)
+
+    def test_paid_retail_sale_is_not_in_pos_outstanding_or_direct_order_routes(self):
+        response = self.client.post(MART + "checkout/", self.payload, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        sale = MiniMartSale.objects.get()
+        administrator = make_staff("classification-admin@staff.dev", role=User.Role.ADMIN)
+        self.auth(administrator)
+        outstanding = self.client.get("/api/admin/pos/orders/", {"outstanding": "true"})
+        self.assertEqual(outstanding.status_code, 200, outstanding.data)
+        collection = outstanding.data["data"]
+        rows = collection.get("results", []) if isinstance(collection, dict) else collection
+        self.assertNotIn(sale.order.reference, [row.get("reference") for row in rows])
+        direct = self.client.get(f"/api/admin/pos/orders/{sale.order.reference}/")
+        self.assertEqual(direct.status_code, 404, direct.data)
+
+    def test_collection_feed_keeps_retail_source_classification(self):
+        response = self.client.post(MART + "checkout/", self.payload, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.auth(make_staff("classification-feed-admin@staff.dev", role=User.Role.ADMIN))
+        feed = self.client.get("/api/admin/payments/", {"view": "collections"})
+        self.assertEqual(feed.status_code, 200, feed.data)
+        rows = feed.data["data"]["results"]
+        retail_rows = [row for row in rows if row.get("operation_reference", "").startswith("MM-")]
+        self.assertTrue(retail_rows)
+        self.assertTrue(all(row.get("source") == "Mini Mart" for row in retail_rows))

@@ -30,6 +30,10 @@
   "use strict";
 
   var MODEL_DIMENSION = 128;
+  // Keep the existing detector confidence floor. Detection score is distinct
+  // from identity confidence; no reduction is justified without calibrated
+  // device/browser data and a security review. Server-side SFace/PAD checks
+  // remain additional controls, not a reason to weaken this client gate.
   var MIN_SCORE = 0.72;
   var MIN_BOX_RATIO = 0.18;
   var MAX_BOX_RATIO = 0.92;
@@ -747,7 +751,7 @@
       return {
         ok: false,
         reason: "LOW_CONFIDENCE",
-        message: "Face detection confidence is too low (" + Math.round((score || 0) * 100) + "%). Improve lighting and look directly at the camera.",
+        message: "The detector could not confirm a single face reliably (score " + Math.round((score || 0) * 100) + "%; minimum 72%). Re-center your face and hold still.",
       };
     }
 

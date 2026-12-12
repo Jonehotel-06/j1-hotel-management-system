@@ -3,11 +3,17 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from . import views, views_admin
+from .inspection_views import InspectionOccupiedRoomsView, InspectionReportMineView, InspectionReportReviewView
 
 app_name = "rooms"
 
 # Public catalog ("rooms" == room types for guests)
 urlpatterns = [
+    # Dedicated role-only inspection surfaces (registered before the room-type slug route).
+    path("inspection/occupied/", InspectionOccupiedRoomsView.as_view(), name="inspection-occupied"),
+    path("inspection/reports/mine/", InspectionReportMineView.as_view(), name="inspection-reports-mine"),
+    path("inspection/reports/review/", InspectionReportReviewView.as_view(), name="inspection-reports-review"),
+    path("inspection/reports/review/<int:pk>/", InspectionReportReviewView.as_view(), name="inspection-report-review-detail"),
     path("", views.RoomTypeListView.as_view(), name="room-type-list"),
     # Registered BEFORE the room-type slug route so "rooms/" is never captured
     # by <slug:slug>/.

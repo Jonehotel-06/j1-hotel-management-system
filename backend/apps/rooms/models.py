@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.utils import timezone
 from django.utils.text import slugify
 
 from apps.core.models import TimeStampedModel
@@ -155,3 +156,48 @@ class Room(TimeStampedModel):
 
     def __str__(self):
         return f"Room {self.room_number} ({self.room_type.name})"
+
+
+class RoomInspectionReport(TimeStampedModel):
+    """Append-only observation submitted by the dedicated inspection role."""
+    class InspectionStatus(models.TextChoices):
+        CLEAR = "CLEAR", "No issue observed"
+        ISSUE = "ISSUE", "Issue observed"
+        UNABLE = "UNABLE", "Unable to inspect"
+
+    class FollowUpStatus(models.TextChoices):
+        OPEN = "OPEN", "Open"
+        INVESTIGATING = "INVESTIGATING", "Investigating"
+        RESOLVED = "RESOLVED", "Resolved"
+        DISMISSED = "DISMISSED", "Dismissed"
+
+    room = models.ForeignKey(Room, on_delete=models.PROTECT, related_name="inspection_reports")
+    reporter = models.ForeignKey("accounts.User", on_delete=models.PROTECT, related_name="room_inspection_reports")
+    inspected_at = models.DateTimeField(default=timezone.now, db_index=True)
+    inspection_status = models.CharField(max_length=12, choices=InspectionStatus.choices, default=InspectionStatus.CLEAR, db_index=True)
+    observations = models.TextField(blank=True, default="")
+    suspected_occupancy_discrepancy = models.BooleanField(default=False, db_index=True)
+    follow_up_status = models.CharField(max_length=16, choices=FollowUpStatus.choices, default=FollowUpStatus.OPEN, db_index=True)
+    idempotency_key = models.CharField(max_length=80)
+
+    class Meta:
+        ordering = ["-inspected_at", "-pk"]
+        constraints = [models.UniqueConstraint(fields=["reporter", "idempotency_key"], name="unique_inspection_report_idempotency")]
+        indexes = [models.Index(fields=["room", "follow_up_status", "-inspected_at"], name="rooms_inspect_follow_idx")]
+
+    def save(self, *args, **kwargs):
+        from django.core.exceptions import ValidationError
+        if self.pk:
+            original = type(self).objects.filter(pk=self.pk).values("follow_up_status").first()
+            if original and original["follow_up_status"] != self.follow_up_status:
+                update_fields = set(kwargs.get("update_fields") or ())
+                if update_fields != {"follow_up_status", "updated_at"}:
+                    raise ValidationError("Only the authorized follow-up workflow may update this report.")
+            elif original:
+                raise ValidationError("Inspection report evidence is append-only.")
+        self.observations = str(self.observations or "").strip()[:2000]
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        from django.core.exceptions import ValidationError
+        raise ValidationError("Inspection reports cannot be deleted.")

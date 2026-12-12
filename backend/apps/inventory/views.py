@@ -1,5 +1,8 @@
 """Bounded capability-protected inventory and procurement operations API."""
 import secrets
+from io import BytesIO
+from django.http import HttpResponse
+from django.utils import timezone
 from decimal import Decimal, InvalidOperation
 
 from django.db import IntegrityError, transaction
@@ -43,6 +46,7 @@ from .serializers import (
     StockRecipeCreateSerializer, StockRecipeSerializer,
     SupplierSerializer, TransferStockSerializer,
 )
+from .services.stock_valuation_report import build_stock_valuation
 from .services.valuation_service import (
     SORT_KEYS, product_profitability_projection, projection_filter_choices, projection_summary, sort_projection,
 )
@@ -1743,6 +1747,96 @@ class ProductProfitabilityView(APIView):
         # never mistake the figures for posted accounting balances.
         response.data["summary"] = ProductProfitabilitySummarySerializer(summary).data
         response.data["projection"] = summary["projection"]
+        return response
+
+
+@extend_schema(tags=["Admin · Inventory"], summary="Current stock valuation and printable PDF report")
+class StockValuationReportView(APIView):
+    """Read-only ledger/balance valuation, optionally emitted as a PDF."""
+    permission_classes = [HasCapability]
+    required_capabilities = ("inventory.manage", "reports.financial.view")
+    require_any_capability = True
+
+    def get(self, request):
+        category = (request.query_params.get("category") or "ALL").strip().upper()
+        try:
+            report = build_stock_valuation(category)
+        except ValueError as exc:
+            raise ValidationError({"category": str(exc)}) from exc
+        if (request.query_params.get("export") or "json").strip().lower() != "pdf":
+            return success_response(report, message="Stock valuation calculated from current balances; no stock was changed.")
+
+        try:
+            from reportlab.lib import colors
+            from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+            from reportlab.lib.pagesizes import A4, landscape
+            from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+            from reportlab.lib.units import mm
+            from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+        except ImportError as exc:  # production dependency is declared; fail explicitly if omitted
+            raise ValidationError({"format": "PDF export is unavailable because the reportlab dependency is not installed."}) from exc
+
+        output = BytesIO()
+        doc = SimpleDocTemplate(output, pagesize=landscape(A4), rightMargin=10*mm, leftMargin=10*mm,
+                                topMargin=12*mm, bottomMargin=14*mm, title="J-ONE Hotel Stock Valuation")
+        styles = getSampleStyleSheet()
+        title_style = ParagraphStyle("HotelReportTitle", parent=styles["Title"], fontName="Helvetica-Bold", fontSize=15, leading=18, alignment=TA_CENTER, textColor=colors.HexColor("#17324d"))
+        small = ParagraphStyle("ReportSmall", parent=styles["Normal"], fontSize=8, leading=10)
+        story = [Paragraph("J-ONE Hotel &amp; Suites", title_style),
+                 Paragraph("Stock Valuation Report — " + category.replace("_", " "), styles["Heading2"]),
+                 Paragraph("Generated " + timezone.localtime().strftime("%d %b %Y, %H:%M %Z") + " · Currency: NGN · Values are expected projections, not realized profit.", small),
+                 Spacer(1, 5*mm)]
+        data = [["Item / SKU", "Category", "Qty", "Unit", "Unit cost", "Total cost", "Unit selling", "Expected sales", "Expected gross profit"]]
+        def fmt(value):
+            return "—" if value is None else "₦" + format(Decimal(value), ",.2f")
+        for row in report["rows"]:
+            data.append([
+                Paragraph(f"{row['item_name']}<br/><font size='7'>{row['sku']} · {row['location_code']}</font>", small),
+                row["stock_category"], format(Decimal(row["quantity"]), ",.4f").rstrip("0").rstrip("."),
+                row["unit"] + " " + row["item_currency"], fmt(row["unit_cost_price"]), fmt(row["total_cost_value"]),
+                fmt(row["unit_selling_price"]), fmt(row["total_expected_selling_value"]), fmt(row["expected_gross_profit"]),
+            ])
+        if len(data) == 1:
+            data.append(["No stock balances found for this category.", "", "", "", "", "", "", "", ""])
+        widths = [45*mm, 22*mm, 18*mm, 18*mm, 24*mm, 26*mm, 25*mm, 29*mm, 30*mm]
+        table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0,0), (-1,0), colors.HexColor("#17324d")),
+            ("TEXTCOLOR", (0,0), (-1,0), colors.white), ("FONTNAME", (0,0), (-1,0), "Helvetica-Bold"),
+            ("FONTSIZE", (0,0), (-1,-1), 7), ("LEADING", (0,0), (-1,-1), 9),
+            ("ALIGN", (2,1), (-1,-1), "RIGHT"), ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
+            ("GRID", (0,0), (-1,-1), .25, colors.HexColor("#cbd5e1")),
+            ("ROWBACKGROUNDS", (0,1), (-1,-1), [colors.white, colors.HexColor("#f4f7fa")]),
+            ("LEFTPADDING", (0,0), (-1,-1), 4), ("RIGHTPADDING", (0,0), (-1,-1), 4),
+            ("TOPPADDING", (0,0), (-1,-1), 4), ("BOTTOMPADDING", (0,0), (-1,-1), 4),
+        ]))
+        story.append(table)
+        story.append(Spacer(1, 5*mm))
+        grand = report["grand_totals"]
+        for subtotal_category, subtotal in report["category_totals"].items():
+            if subtotal["item_count"]:
+                story.append(Paragraph(
+                    f"<b>{subtotal_category} subtotal — cost {fmt(subtotal['cost_value'])} · "
+                    f"expected selling value {fmt(subtotal['expected_selling_value'])} · "
+                    f"expected gross profit {fmt(subtotal['expected_gross_profit'])}</b>", small
+                ))
+        if grand["totals_are_partial"]:
+            story.append(Paragraph(f"Incomplete valuation: {grand['missing_cost_count']} row(s) have no cost basis and {grand['missing_selling_price_count']} row(s) have no selling price. Displayed totals include known amounts only; missing prices were not estimated.", small))
+        for label, key in (("GRAND TOTAL COST VALUE", "cost_value"),
+                           ("GRAND TOTAL EXPECTED SELLING VALUE", "expected_selling_value"),
+                           ("GRAND TOTAL EXPECTED GROSS PROFIT", "expected_gross_profit")):
+            story.append(Paragraph(f"<b>{label}: {fmt(grand[key])}</b>", styles["Heading3"]))
+        if grand["negative_quantity_count"]:
+            story.append(Paragraph(f"Integrity warning: {grand['negative_quantity_count']} row(s) have negative current stock and are shown without clipping.", small))
+        if grand.get("unsupported_currency_count"):
+            story.append(Paragraph(f"Currency warning: {grand['unsupported_currency_count']} row(s) are not NGN and are not included in NGN valuation totals; no exchange rate was assumed.", small))
+        def footer(canvas, doc_obj):
+            canvas.saveState(); canvas.setFont("Helvetica", 8)
+            canvas.drawRightString(landscape(A4)[0] - 10*mm, 7*mm, f"Page {doc_obj.page}")
+            canvas.restoreState()
+        doc.build(story, onFirstPage=footer, onLaterPages=footer)
+        response = HttpResponse(output.getvalue(), content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="j-one-stock-valuation-{category.lower()}.pdf"'
         return response
 
 

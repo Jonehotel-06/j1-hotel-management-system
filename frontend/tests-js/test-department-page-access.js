@@ -154,18 +154,37 @@ test("every dashboard page is graded by the access registry", () => {
      are now gated and registered. */
   /* 49 with the Reception Event Management screen (events.html), which ships
      with BOTH a JONE.dashboard.boot gate and a registry entry. */
-  assert.equal(PAGES.length, 49, "the dashboard has 49 pages (including Mini Mart and Events); a new page needs a gate AND a registry entry");
+  assert.equal(PAGES.length, 51, "the dashboard has 51 pages (including Mini Mart, Events, and Rooms Inspection); a new page needs a gate AND a registry entry");
+});
+
+test("report-review page requires its dedicated capability, not a generic role", () => {
+  const dashboard = asRole("receptionist");
+  Auth.state.capabilitiesLoaded = true;
+  Auth.state.capabilities = [];
+  assert.equal(dashboard.canOpenPage("room-inspection-reports.html"), false);
+  assert.equal(dashboard.canOpenPage("rooms-inspection.html"), false);
+  Auth.state.capabilities = ["rooms_inspection.review"];
+  assert.equal(dashboard.canOpenPage("room-inspection-reports.html"), true);
+  Auth.state.capabilities = ["rooms_inspection.view"];
+  assert.equal(dashboard.canOpenPage("rooms-inspection.html"), true);
+  asRole("admin");
+  assert.equal(dashboard.canOpenPage("room-inspection-reports.html"), false,
+    "an Administrator needs the same explicit per-user delegation");
+  assert.equal(dashboard.canOpenPage("rooms-inspection.html"), false,
+    "inspection visibility also requires explicit per-user delegation");
 });
 
 test("the registry holds no stale page names and no empty rule", () => {
   for (const [name, rule] of Object.entries(PAGE_ACCESS)) {
     assert.ok(rule && typeof rule === "object", `${name} must have a rule object`);
-    const kind = rule.public ? "public" : rule.everyone ? "everyone" : "roles";
+    const kind = rule.public ? "public" : rule.everyone ? "everyone" : Array.isArray(rule.capabilities) ? "capabilities" : "roles";
     if (kind === "roles") {
       assert.ok(Array.isArray(rule.roles) && rule.roles.length > 0, `${name} must list at least one role`);
       for (const role of rule.roles) {
         assert.ok(OPERATIONAL.includes(role), `${name} names an unknown role: ${role}`);
       }
+    } else if (kind === "capabilities") {
+      assert.ok(rule.capabilities.length > 0, `${name} must list at least one explicit capability`);
     }
     if (name.endsWith(".html") && !fs.existsSync(path.join(DASHBOARD_DIR, name))) {
       /* Only the two public site pages may live outside the dashboard folder. */
@@ -358,11 +377,13 @@ test("each department is admitted to its own screens and refused the others", ()
   }
   assert.deepEqual(mismatches, [], "department access drifted from the department rule:\n  " + mismatches.join("\n  "));
 
-  /* The administrator is the only role that may open every classified staff
-     page — that is exactly what makes the other lists meaningful. */
+  /* The administrator may open all generally classified staff pages, but
+     dedicated inspection screens remain closed unless their explicit
+     role/capability is separately granted. */
   const d = asRole("admin");
+  const explicitlyDelegatedOnly = new Set(["room-inspection-reports.html"]);
   const shutForAdmin = Object.entries(PAGE_ACCESS)
-    .filter(([name, rule]) => !rule.public && name !== "403.html" && !/operational/i.test(name))
+    .filter(([name, rule]) => !rule.public && name !== "403.html" && name !== "rooms-inspection.html" && !explicitlyDelegatedOnly.has(name) && !/operational/i.test(name))
     .filter(([name]) => !d.canOpenPage(name))
     .map(([name]) => name);
   assert.deepEqual(shutForAdmin, [], "the administrator must be able to open every staff page");

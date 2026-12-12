@@ -135,19 +135,25 @@ test("validateDetectionFrame rejects non-face objects, 0 faces, >1 faces, low co
   assert.equal(multi.ok, false);
   assert.equal(multi.reason, "MULTIPLE_FACES");
 
-  // 3. Low detector score (weak false positive on a background object)
-  const lowConf = fv.validateDetectionFrame(
+  // 3. Keep the established detector confidence gate. A marginal score below
+  // 0.72 must not pass unless a reviewed, security-tested policy changes it.
+  const belowEstablishedFloor = fv.validateDetectionFrame(
     [
       {
-        detection: { score: 0.58, box: validBox },
+        detection: { score: 0.68, box: validBox },
         landmarks: makeRealistic68Landmarks(),
         descriptor: makeDescriptor(0.1),
       },
     ],
     frameSize
   );
-  assert.equal(lowConf.ok, false);
-  assert.equal(lowConf.reason, "LOW_CONFIDENCE");
+  assert.equal(belowEstablishedFloor.ok, false);
+  assert.equal(belowEstablishedFloor.reason, "LOW_CONFIDENCE");
+  const aboveEstablishedFloor = fv.validateDetectionFrame([{
+    detection: { score: 0.75, box: validBox },
+    landmarks: makeRealistic68Landmarks(), descriptor: makeDescriptor(0.1),
+  }], frameSize);
+  assert.equal(aboveEstablishedFloor.ok, true);
 
   // 4. Non-face landmark geometry (collapsed/misaligned points like a random object)
   const collapsedPts = new Array(68).fill({ x: 300, y: 240 });

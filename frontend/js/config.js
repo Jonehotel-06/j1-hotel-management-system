@@ -283,7 +283,8 @@
     booking:       "/api/admin/bookings/",        // detail view alias (booking-details page)
     guests:        "/api/admin/guests/",
     guestDiscounts:"/api/admin/guest-discounts/", // individual guest discounts (manager write, staff read)
-    occupancy:     "/api/admin/bookings/calendar/", // month occupancy grid (per room, per date)
+     occupancy:     "/api/admin/bookings/calendar/", // month occupancy grid (per room, per date)
+     bookingOccupancySummary: "/api/admin/bookings/occupancy-summary/", // live occupied/reserved/available snapshot
     missedBookings:"/api/admin/bookings/missed/",   // guests who never arrived
     lateArrivals:"/api/admin/bookings/late-arrivals/", // missed night 1, can still check in
     rooms:         "/api/admin/rooms/",           // physical rooms (status/housekeeping)
@@ -414,6 +415,10 @@
        Nothing here posts money; the server labels the payload as a PROJECTION. */
     inventoryProfitability:       "/api/admin/inventory/profitability/",
     inventoryProfitabilityFilters:"/api/admin/inventory/profitability/filters/",
+    inventoryValuationReport:      "/api/admin/inventory/valuation-report/",
+    roomInspectionOccupied:        "/api/rooms/inspection/occupied/",
+    roomInspectionReports:         "/api/rooms/inspection/reports/mine/",
+    roomInspectionReportsReview:  "/api/rooms/inspection/reports/review/",
     inventoryMovements:           "/api/admin/inventory/movements/",
     inventoryRecipes:             "/api/admin/inventory/recipes/",
     inventoryConsumptionRequests: "/api/admin/inventory/consumption-requests/",

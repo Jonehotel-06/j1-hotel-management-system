@@ -11,6 +11,7 @@ bookings_urlpatterns = [
     path("", views_admin.AdminBookingListCreateView.as_view(), name="booking-list"),
     # Static routes MUST precede <str:lookup>/ or they would be captured by it.
     path("calendar/", views_admin.AdminOccupancyCalendarView.as_view(), name="booking-calendar"),
+    path("occupancy-summary/", views_admin.AdminOccupancySummaryView.as_view(), name="occupancy-summary"),
     path("missed/", views_admin.AdminMissedBookingListView.as_view(), name="booking-missed"),
     path("late-arrivals/", views_admin.AdminLateArrivalBookingListView.as_view(), name="booking-late-arrivals"),
     path("<str:lookup>/receipt/", views_admin.AdminBookingReceiptView.as_view(), name="booking-receipt"),

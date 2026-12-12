@@ -184,6 +184,9 @@ class StockItem(TimeStampedModel):
     pack_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, validators=[MinValueValidator(ZERO)])
     reorder_level = models.DecimalField(max_digits=14, decimal_places=4, default=ZERO, validators=[MinValueValidator(ZERO)])
     standard_cost = models.DecimalField(max_digits=12, decimal_places=2, default=ZERO, validators=[MinValueValidator(ZERO)])
+    # Optional explicit NGN selling price per base unit for physical-stock valuation.
+    # Null means no reliable price is configured; reports disclose it as missing.
+    unit_selling_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, validators=[MinValueValidator(ZERO)])
     currency = models.CharField(max_length=3, default="NGN")
     preferred_supplier = models.ForeignKey(Supplier, null=True, blank=True, on_delete=models.SET_NULL, related_name="preferred_items")
     is_active = models.BooleanField(default=True, db_index=True)

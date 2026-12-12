@@ -1503,6 +1503,48 @@ class AdminLateArrivalBookingListView(generics.ListAPIView):
         return apply_booking_search(qs, params.get("search"))
 
 
+@extend_schema(tags=["Admin · Bookings"], summary="Current occupancy and room-status summary")
+class AdminOccupancySummaryView(APIView):
+    """Manager-facing snapshot; reservations are never counted as occupied."""
+    permission_classes = [BookingReadAccess]
+
+    def get(self, request):
+        from apps.core.utils import hotel_today
+        from apps.rooms.models import Room
+        from apps.stays.models import Stay, StayRoom
+        from .models import BookingRoom, Booking
+
+        today = hotel_today()
+        occupied_ids = set(StayRoom.objects.filter(
+            released_at__isnull=True, actual_check_in_at__isnull=False,
+            actual_check_out_at__isnull=True, stay__status=Stay.Status.IN_HOUSE,
+        ).values_list("room_id", flat=True).distinct())
+        rooms = list(Room.objects.filter(is_active=True).order_by("room_number").values("id", "room_number", "status"))
+        occupied = [row for row in rooms if row["id"] in occupied_ids]
+        active_reservation_ids = set(BookingRoom.objects.filter(
+            check_in__lte=today, check_out__gt=today, checked_in_at__isnull=True,
+            not_arrived_at__isnull=True,
+            booking__status__in=(Booking.Status.PENDING, Booking.Status.CONFIRMED),
+        ).values_list("room_id", flat=True).distinct()) - occupied_ids
+        reserved = [row for row in rooms if row["id"] in active_reservation_ids or
+                    (row["status"] == Room.Status.RESERVED and row["id"] not in occupied_ids)]
+        reserved_ids = {row["id"] for row in reserved}
+        available = [row for row in rooms if row["status"] == Room.Status.AVAILABLE
+                     and row["id"] not in occupied_ids and row["id"] not in reserved_ids]
+        maintenance = [row for row in rooms if row["status"] in (Room.Status.MAINTENANCE, Room.Status.OUT_OF_SERVICE)]
+        total = len(rooms)
+        occupancy_percent = round((len(occupied) * 100.0 / total), 2) if total else 0.0
+        return success_response({
+            "business_date": today.isoformat(), "total_active_rooms": total,
+            "occupied_room_count": len(occupied), "occupied_rooms": [r["room_number"] for r in occupied],
+            "available_room_count": len(available), "available_rooms": [r["room_number"] for r in available],
+            "reservation_room_count": len(reserved), "reservation_rooms": [r["room_number"] for r in reserved],
+            "maintenance_room_count": len(maintenance), "maintenance_rooms": [r["room_number"] for r in maintenance],
+            "occupancy_percentage": occupancy_percent,
+            "basis": "Distinct active StayRoom assignments determine occupied rooms; active reservations are listed separately and are not treated as occupied.",
+        })
+
+
 @extend_schema(tags=["Admin · Bookings"], summary="Monthly occupancy calendar")
 class AdminOccupancyCalendarView(APIView):
     """Room-by-date occupancy for one month, built from real room assignments.

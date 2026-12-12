@@ -88,6 +88,7 @@
     </header>
     <main class="dash-content">
 
+<section class="panel" aria-labelledby="current-occupancy-title"><div class="panel-head"><h2 id="current-occupancy-title">Current occupancy snapshot</h2><button class="btn btn-sm btn-outline" type="button" data-occupancy-summary-refresh>Refresh</button></div><div class="panel-body"><div class="inv-status-pills" data-occupancy-summary role="status" aria-live="polite">Loading current room status…</div><p class="caption">Occupied rooms are distinct active in-house stay assignments. Reservations are displayed separately and never counted as occupied. Percent uses occupied rooms divided by active physical rooms.</p></div></section>
 <section class="panel">
   <div class="panel-head">
     <h2 data-cal-title>Occupancy</h2>
@@ -129,11 +130,13 @@
 <script src="../js/dashboard.js?v=1.1.35"></script><script src="../js/table-fit.js?v=1.1.35"></script>
 <script>
   JONE.ui.initChrome();
-  JONE.dashboard.boot("receptionist");
+  JONE.dashboard.boot(["receptionist","general_manager","admin"]);
   document.querySelector("[data-logout]") && document.querySelector("[data-logout]").addEventListener("click", function(){ window.Auth.logout(); });
 
 (function(){
   "use strict";
+  async function loadOccupancySummary(){var target=document.querySelector("[data-occupancy-summary]");try{var payload=(await window.API.get(window.APP_CONFIG.API_ENDPOINTS.bookingOccupancySummary)).data||{};target.innerHTML='<span class="badge">Occupied: '+JONE.esc(payload.occupied_room_count)+' / '+JONE.esc(payload.total_active_rooms)+'</span><span class="badge">Available: '+JONE.esc(payload.available_room_count)+'</span><span class="badge">Reservations today: '+JONE.esc(payload.reservation_room_count)+'</span><span class="badge">Maintenance / out of service: '+JONE.esc(payload.maintenance_room_count)+'</span><span class="badge">Occupancy: '+JONE.esc(payload.occupancy_percentage)+'%</span><div class="caption">Occupied rooms: '+JONE.esc((payload.occupied_rooms||[]).join(", ")||"None")+' · Reservations: '+JONE.esc((payload.reservation_rooms||[]).join(", ")||"None")+'</div>';}catch(err){target.textContent=(err&&err.message)||"Current occupancy summary could not be loaded.";}}
+  document.querySelector("[data-occupancy-summary-refresh]").addEventListener("click",loadOccupancySummary);loadOccupancySummary();
   var grid = document.querySelector("[data-cal-grid]");
   var monthInput = document.getElementById("cal-month");
   var titleEl = document.querySelector("[data-cal-title]");
