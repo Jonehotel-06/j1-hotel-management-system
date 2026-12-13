@@ -989,11 +989,19 @@ class DepartmentDashboardSummaryView(APIView):
             }
         elif canonical_code in ("RESTAURANT_BAR", "RESTAURANT", "WAITERS_WAITRESSES"):
             from apps.pos.models import PosOrder, RestaurantTableSession
+            from apps.pos.services.order_classification import exclude_minimart_orders
 
+            # Mini Mart retail sales ride the POS modes, so the Restaurant/Bar
+            # workstation tiles have to classify them out or a waiter's shift
+            # opens showing retail takings they never served.
             metrics = {
-                "open_orders": PosOrder.objects.filter(status__in=["OPEN", "SUBMITTED", "PREPARING", "READY"]).count(),
+                "open_orders": exclude_minimart_orders(
+                    PosOrder.objects.filter(status__in=["OPEN", "SUBMITTED", "PREPARING", "READY"])
+                ).count(),
                 "active_tables": RestaurantTableSession.objects.filter(status="OPEN").count(),
-                "paid_orders_today": PosOrder.objects.filter(status="PAID", updated_at__date=today).count(),
+                "paid_orders_today": exclude_minimart_orders(
+                    PosOrder.objects.filter(status="PAID", updated_at__date=today)
+                ).count(),
             }
         elif canonical_code in ("HOUSEKEEPING", "HOUSEKEEPERS"):
             from apps.housekeeping.models import HousekeepingTask

@@ -98,7 +98,7 @@ def _validate_currency(currency: str | None) -> str:
     return value
 
 
-def _pos_order_references(modes: tuple[str, ...]):
+def _pos_order_references(modes: tuple[str, ...], *, exclude_minimart: bool = True):
     """References of the POS orders made in ``modes`` (an indexed subquery).
 
     Every POS-derived ledger transaction — the charge, the tender collection
@@ -106,10 +106,26 @@ def _pos_order_references(modes: tuple[str, ...]):
     PosOrder.reference``.  Matching on that indexed column lets the outlet
     split run inside the existing conditional aggregate instead of adding a
     second ledger pass or a JSON metadata scan.
+
+    Mini Mart sales share these POS ledger models and are recorded with
+    ``mode = TAKEAWAY`` (walk-in) or ``mode = ROOM_SERVICE`` (charged to a
+    folio). Without the classification below, a walk-in retail sale was counted
+    as a Restaurant/Bar collection and a folio-charged retail sale as Room
+    Service revenue — exactly the leakage reported from the POS and Room
+    Service screens. Their own revenue stays in the ledger under
+    ``REVENUE.OTHER_OPERATING``, so no money disappears from the books; it is
+    only kept out of the outlet measures it never belonged to. This is a
+    classification fix at the query layer — no Mini Mart record is altered or
+    deleted, and restaurant/bar/room-service orders are untouched.
     """
     from apps.pos.models import PosOrder
 
-    return PosOrder.objects.filter(mode__in=modes).values("reference")
+    queryset = PosOrder.objects.filter(mode__in=modes)
+    if exclude_minimart:
+        from apps.pos.services.order_classification import exclude_minimart_orders
+
+        queryset = exclude_minimart_orders(queryset)
+    return queryset.values("reference")
 
 
 def _laundry_references():

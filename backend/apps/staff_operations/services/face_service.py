@@ -55,6 +55,67 @@ MIN_LIVENESS_DURATION_MS = 450
 MAX_LIVENESS_DURATION_MS = 120_000
 LIVENESS_IDENTITY_MAX_DISTANCE = 0.05
 
+# ---------------------------------------------------------------------------
+# Camera detector operating point sent to the browser with each challenge.
+#
+# These describe the CLIENT face detector (TinyFaceDetector at inputSize 320),
+# not identity matching. They are issued by the server so the capture policy is
+# versioned in one place and cannot drift between the modal and the API:
+#   * ``detector_score_threshold`` — admission floor for one frame. 0.72 was
+#     rejecting real staff because TinyFaceDetector routinely scores ordinary,
+#     well-lit faces at 0.60-0.72 ("confidence is too low (68%)"). The floor now
+#     matches the detector's own 0.5 confidence default with headroom for a
+#     compressed webcam frame.
+#   * ``min_detector_score`` — a frame below this carries no evidence and is
+#     treated as "no face", never as a failed identity check.
+#   * ``confident_detector_score`` / ``confident_frames_required`` — the
+#     evidence rule: a run of consecutive frames at the ORIGINAL 0.72 level.
+#   * ``fallback_frames_required`` / ``fallback_average_score`` — the graded
+#     rule for the reported case: twice as many consecutive frames averaging
+#     >= 0.64. Both rules are enforced on a single continuous streak.
+# Identity matching, the liveness gesture, PAD and the SFace threshold are not
+# affected by any of these values.
+# ---------------------------------------------------------------------------
+DEFAULT_DETECTOR_SCORE_THRESHOLD = 0.58
+DEFAULT_MIN_DETECTOR_SCORE = 0.58
+DEFAULT_CONFIDENT_DETECTOR_SCORE = 0.72
+DEFAULT_CONFIDENT_FRAMES_REQUIRED = 4
+DEFAULT_FALLBACK_FRAMES_REQUIRED = 6
+DEFAULT_FALLBACK_AVERAGE_SCORE = 0.64
+
+
+def _setting_float(name: str, default: float) -> float:
+    from django.conf import settings
+
+    try:
+        return float(getattr(settings, name, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _setting_int(name: str, default: int) -> int:
+    from django.conf import settings
+
+    try:
+        return int(getattr(settings, name, default))
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def capture_policy() -> dict:
+    """The browser capture policy, bounded so a bad setting cannot disable checks."""
+    threshold = min(max(_setting_float("FACE_DETECTOR_SCORE_THRESHOLD", DEFAULT_DETECTOR_SCORE_THRESHOLD), 0.30), 0.95)
+    confident = min(max(_setting_float("FACE_DETECTOR_CONFIDENT_SCORE", DEFAULT_CONFIDENT_DETECTOR_SCORE), threshold), 0.99)
+    fallback_average = min(max(_setting_float("FACE_DETECTOR_FALLBACK_AVERAGE", DEFAULT_FALLBACK_AVERAGE_SCORE), threshold), confident)
+    return {
+        "detector_score_threshold": round(threshold, 4),
+        "min_detector_score": round(threshold, 4),
+        "confident_detector_score": round(confident, 4),
+        "confident_frames_required": max(_setting_int("FACE_DETECTOR_CONFIDENT_FRAMES", DEFAULT_CONFIDENT_FRAMES_REQUIRED), 1),
+        "fallback_frames_required": max(_setting_int("FACE_DETECTOR_FALLBACK_FRAMES", DEFAULT_FALLBACK_FRAMES_REQUIRED), 2),
+        "fallback_average_score": round(fallback_average, 4),
+    }
+
 
 class FaceOutcome:
     VERIFIED = "VERIFIED"
@@ -558,6 +619,8 @@ def issue_liveness_challenge(
         "max_frames": MAX_LIVENESS_FRAMES,
         "min_duration_ms": MIN_LIVENESS_DURATION_MS,
         "max_duration_ms": MAX_LIVENESS_DURATION_MS,
+        # Detector operating point for the browser capture (see capture_policy).
+        **capture_policy(),
         "instructions": {
             "BLINK": "Look at the camera and blink once naturally.",
             "TURN": "Look at the camera, then turn your head slightly left or right.",

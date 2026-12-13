@@ -697,3 +697,69 @@ class FaceEnrollmentConflictTests(BaseAPITestCase):
         self.assertEqual(revoked.status_code, 200, revoked.content)
         enrolled = self._enroll(self.other)
         self.assertEqual(enrolled.status_code, 201, enrolled.content)
+
+
+class FaceCapturePolicyTests(BaseAPITestCase):
+    """The browser capture policy issued with a challenge.
+
+    Regression: the client used to reject a real face at a 0.72 detector score
+    ("Face detection confidence is too low 68%"). The server now issues the
+    operating point, so the policy cannot drift between the modal and the API.
+    Identity matching, liveness and PAD are NOT part of this policy.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.staff = make_staff("policy@staff.dev", role=User.Role.RECEPTIONIST)
+        self.auth(self.staff)
+
+    def _challenge(self):
+        response = self.client.post(CHALLENGE, {"purpose": "ENROLL"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.data["data"]
+
+    def test_challenge_carries_the_detector_operating_point(self):
+        data = self._challenge()
+        self.assertEqual(data["detector_score_threshold"], 0.58)
+        self.assertEqual(data["min_detector_score"], 0.58)
+        self.assertEqual(data["confident_detector_score"], 0.72)
+        self.assertEqual(data["confident_frames_required"], 4)
+        self.assertEqual(data["fallback_frames_required"], 6)
+        self.assertEqual(data["fallback_average_score"], 0.64)
+
+    def test_the_admission_floor_is_below_the_measured_68_percent_case(self):
+        """A real 68% detection must reach the multi-frame gate, not be vetoed."""
+        data = self._challenge()
+        self.assertLess(data["min_detector_score"], 0.68)
+        self.assertLessEqual(data["confident_detector_score"], 0.72)
+
+    def test_policy_values_are_bounded_and_cannot_disable_checks(self):
+        with override_settings(
+            FACE_DETECTOR_SCORE_THRESHOLD=0.0,
+            FACE_DETECTOR_CONFIDENT_SCORE=0.0,
+            FACE_DETECTOR_FALLBACK_AVERAGE=0.0,
+            FACE_DETECTOR_FALLBACK_FRAMES=0,
+            FACE_DETECTOR_CONFIDENT_FRAMES=0,
+        ):
+            policy = face_service.capture_policy()
+        # A misconfigured setting must not become "accept everything".
+        self.assertGreaterEqual(policy["min_detector_score"], 0.30)
+        self.assertGreaterEqual(policy["confident_detector_score"], policy["min_detector_score"])
+        self.assertGreaterEqual(policy["fallback_average_score"], policy["min_detector_score"])
+        self.assertLessEqual(policy["fallback_average_score"], policy["confident_detector_score"])
+        self.assertGreaterEqual(policy["confident_frames_required"], 1)
+        self.assertGreaterEqual(policy["fallback_frames_required"], 2)
+
+    def test_identity_gates_are_unchanged(self):
+        """Restoring detection must not touch the identity/PAD controls."""
+        self.assertEqual(face_service.match_threshold(), 0.5)
+        self.assertEqual(face_service.sface_match_threshold(), 1.128)
+        self.assertEqual(face_service.sface_duplicate_threshold(), 1.05)
+        # PAD is only required while facial verification itself is enabled;
+        # assert the policy, not a particular deployment's switch position.
+        self.assertEqual(
+            face_service.pad_required(),
+            face_service.liveness_required() and face_service.pad_required(),
+        )
+        self.assertEqual(face_service.LIVENESS_IDENTITY_MAX_DISTANCE, 0.05)
+        self.assertEqual(face_service.MIN_LIVENESS_FRAMES, 4)

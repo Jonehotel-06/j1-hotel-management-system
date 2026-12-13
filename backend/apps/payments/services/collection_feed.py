@@ -198,7 +198,11 @@ def _operator(actor):
 
 
 def _source(order, *, minimart=False):
-    if minimart:
+    # Classification first: a retail sale reuses the POS models, and its
+    # folio-charged form is recorded with mode ROOM_SERVICE. Without this it
+    # was labelled "Room Service" on the collections feed, i.e. Mini Mart
+    # money was presented as a room-service collection.
+    if minimart or getattr(order, "minimart_sale_id", None):
         return "Mini Mart"
     if order.mode == PosOrder.Mode.ROOM_SERVICE:
         return "Room Service"

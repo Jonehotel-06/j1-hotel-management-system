@@ -1,4 +1,5 @@
 """Bounded inventory/procurement API representations and command validation."""
+import logging
 from decimal import Decimal, ROUND_HALF_UP
 import re
 
@@ -15,6 +16,8 @@ from .models import (
 )
 from .services.inventory_service import canonical_unit, is_container_unit, unit_label
 from .services.stock_routing import location_role, movement_workflow
+
+logger = logging.getLogger(__name__)
 
 
 class EmptyAsNoneRelatedField(serializers.PrimaryKeyRelatedField):
@@ -424,6 +427,60 @@ class StockItemSerializer(serializers.ModelSerializer):
             })
 
 
+def _iso(value):
+    """Serialise a datetime the same way DRF does (ISO-8601 with the hotel TZ)."""
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def _relative_history_payload(columns: dict) -> dict:
+    """Shape the cumulative stock figures for the Stock at Hand spreadsheet.
+
+    Keys are explicit and stable so the page never has to infer a meaning:
+
+    ``opening_stock``                 quantity originally recorded
+    ``general_total``                 opening + every valid replenishment
+    ``last_replenished_quantity``     quantity added by the latest replenishment
+    ``last_replenishment_at/by/...``  when and by whom it was recorded
+    ``last_issued_quantity``          quantity removed by the latest issue
+    ``last_issue_at/by/department``   when, by whom, to which department
+    ``total_issued``                  cumulative quantity issued
+    ``balance``                       remaining quantity (the locked projection)
+    ``ledger_matches_projection``     whether the ledger re-adds to that balance
+    ``last_updated``                  the most recent movement of any kind
+    """
+    if not columns:
+        return {}
+    return {
+        "opening_stock": columns.get("opening_stock"),
+        "opening_recorded_at": _iso(columns.get("opening_recorded_at")),
+        "general_total": columns.get("general_total"),
+        "received_total": columns.get("received_total"),
+        "last_replenished_quantity": columns.get("last_replenished_quantity"),
+        "last_replenishment_at": _iso(columns.get("last_replenishment_at")),
+        "last_replenishment_by": columns.get("last_replenishment_by"),
+        "last_replenishment_reference": columns.get("last_replenishment_reference"),
+        "last_replenishment_source": columns.get("last_replenishment_source"),
+        "last_issued_quantity": columns.get("last_issued_quantity"),
+        "last_issue_at": _iso(columns.get("last_issue_at")),
+        "last_issue_by": columns.get("last_issue_by"),
+        "last_issue_department": columns.get("last_issue_department"),
+        "last_issue_department_label": columns.get("last_issue_department_label"),
+        "last_issue_recipient": columns.get("last_issue_recipient"),
+        "last_issue_reference": columns.get("last_issue_reference"),
+        "total_issued": columns.get("total_issued"),
+        "balance": columns.get("balance"),
+        "ledger_balance": columns.get("ledger_balance"),
+        "ledger_matches_projection": columns.get("ledger_matches_projection"),
+        "first_movement_at": _iso(columns.get("first_movement_at")),
+        "movement_count": columns.get("movement_count"),
+        "last_updated": _iso(columns.get("last_updated")),
+    }
+
+
 class StockBalanceSerializer(serializers.ModelSerializer):
     item_sku = serializers.CharField(source="item.sku", read_only=True)
     item_name = serializers.CharField(source="item.name", read_only=True)
@@ -439,6 +496,10 @@ class StockBalanceSerializer(serializers.ModelSerializer):
     location_name = serializers.CharField(source="location.name", read_only=True)
     needs_reorder = serializers.SerializerMethodField()
     stock_state = serializers.SerializerMethodField()
+    #: Cumulative Stock-at-Hand history, derived from the append-only ledger.
+    #: ADDITIVE: existing keys keep their exact meaning, so no current client
+    #: breaks. See services/stock_history.py.
+    history = serializers.SerializerMethodField()
 
     class Meta:
         model = StockBalance
@@ -446,9 +507,28 @@ class StockBalanceSerializer(serializers.ModelSerializer):
             "id", "item", "item_sku", "item_name", "item_type", "item_type_label", "item_category",
             "item_barcode", "base_unit", "base_unit_label", "units_per_pack", "reorder_level",
             "location", "location_code", "location_name", "quantity_on_hand", "needs_reorder", "stock_state",
-            "last_movement_at", "updated_at",
+            "last_movement_at", "updated_at", "history",
         ]
         read_only_fields = fields
+
+    def get_history(self, obj):
+        """Cumulative opening / replenished / issued / balance figures.
+
+        The list view annotates the row in one query; a detail or write
+        response (adjustment, replenishment) resolves the same columns for the
+        single row so every payload agrees.
+        """
+        from .services.stock_history import stock_history_columns, stock_history_for_one
+
+        try:
+            if hasattr(obj, "history_opening"):
+                columns = stock_history_columns(obj)
+            else:
+                columns = stock_history_for_one(obj)
+        except Exception:  # pragma: no cover - a history failure must never 500 a balance
+            logger.exception("Could not build stock history for balance %s", getattr(obj, "pk", None))
+            return {}
+        return _relative_history_payload(columns)
 
     def get_base_unit_label(self, obj):
         return unit_label(obj.item.base_unit)

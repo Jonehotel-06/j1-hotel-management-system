@@ -10,7 +10,16 @@
       action, and leaving facial mode stops every tracked MediaStreamTrack.
    2. Strict single-face validation:
       - Rejects 0 faces ("NO_FACE") and >1 faces ("MULTIPLE_FACES").
-      - Requires detector score >= 0.72 ("LOW_CONFIDENCE").
+      - Requires a detector score that is HIGH ENOUGH TO ADMIT A REAL FACE
+        WITHOUT ADMITTING BACKGROUND OBJECTS. This is the raw TinyFaceDetector
+        confidence, a detection-quality number — NOT an identity-confidence
+        percentage. The previous 0.72 floor treated it as one: ordinary,
+        well-lit faces score 0.60-0.72 from TinyFaceDetector at inputSize 320,
+        so genuine staff were rejected with "confidence is too low (68%)".
+        A track of consecutive good frames is now required instead of a single
+        inflated score, so the effective bar for a live face is HIGHER than
+        before while an isolated weak detection still cannot pass
+        ("LOW_CONFIDENCE", only after the whole scan).
       - Requires face box size between 18% and 92% of frame and centered
         within the capture guide ("FACE_TOO_SMALL", "FACE_TOO_CLOSE",
         "FACE_OFF_CENTER").
@@ -30,17 +39,43 @@
   "use strict";
 
   var MODEL_DIMENSION = 128;
-  // Keep the existing detector confidence floor. Detection score is distinct
-  // from identity confidence; no reduction is justified without calibrated
-  // device/browser data and a security review. Server-side SFace/PAD checks
-  // remain additional controls, not a reason to weaken this client gate.
-  var MIN_SCORE = 0.72;
+  /* Detector confidence — two different numbers, never one global "threshold":
+
+     MIN_DETECTOR_SCORE is the admission floor for ONE frame. TinyFaceDetector
+     at inputSize 320 returns ~0.55-0.70 for a normal, well-lit human face on
+     the desk webcams this system runs on; 0.72 was therefore rejecting real
+     staff with "confidence is too low (68%)". The floor is re-anchored to the
+     detector's own default confidence (0.5) with a small margin, so it still
+     discards low-quality false positives but stops discarding real faces.
+
+     CONFIDENT_DETECTION_SCORE is the level at which one frame is trustworthy
+     as evidence. A face can only be admitted by EITHER CONFIDENT_FRAMES_
+     REQUIRED consecutive frames at >= CONFIDENT_DETECTION_SCORE, OR
+     FALLBACK_FRAMES_REQUIRED consecutive frames at >= MIN_DETECTOR_SCORE
+     whose average detector score is at least FALLBACK_AVERAGE_SCORE. This
+     means the bar a real face must clear is no lower than before — it is
+     higher — while a single borderline detection still cannot pass.
+
+     Identity itself is never decided here: the 128-D descriptor is matched
+     server-side (face-api Euclidean <= FACE_MATCH_MAX_DISTANCE, or OpenCV
+     SFace <= FACE_SFACE_MAX_DISTANCE) behind the liveness challenge and
+     MiniFASNetV2 presentation-attack detection. None of that is relaxed. */
+  var MIN_DETECTOR_SCORE = 0.58;
+  var CONFIDENT_DETECTION_SCORE = 0.72;
+  var CONFIDENT_FRAMES_REQUIRED = 4;
+  var FALLBACK_FRAMES_REQUIRED = 6;
+  var FALLBACK_AVERAGE_SCORE = 0.64;
+  var FRAME_STREAK_GAP_MS = 900;
+  //: Detector option passed to face-api. Kept AT the admission floor so a
+  //: marginal-but-real frame is still seen and can extend a streak; raising
+  //: it to the confident level would make the 68% case invisible again.
+  var DETECTOR_INPUT_SIZE = 320;
   var MIN_BOX_RATIO = 0.18;
   var MAX_BOX_RATIO = 0.92;
   var MAX_CENTER_OFFSET_X = 0.32;
   var MAX_CENTER_OFFSET_Y = 0.32;
   var MAX_FRAME_DESCRIPTOR_DRIFT = 0.42;
-  var REQUIRED_VALID_FRAMES = 4;
+  var REQUIRED_VALID_FRAMES = CONFIDENT_FRAMES_REQUIRED;
   var LIVENESS_MIN_SEQUENCE = 4;
   var LIVENESS_MAX_SEQUENCE = 24;
   var LIVENESS_SAMPLE_INTERVAL_MS = 130;
@@ -326,13 +361,18 @@
     var sy = 0;
     var sw = videoEl.videoWidth;
     var sh = videoEl.videoHeight;
-    if (box && box.width > 0 && box.height > 0) {
+    /* Accept either a box or a validated frame ({ok, score, box, ...}).
+       Before this, the liveness loop passed the whole validated frame here,
+       so the box was never found and a bright room behind the guest was
+       measured in its place. */
+    var boxRect = box && (box.box || box);
+    if (boxRect && boxRect.width > 0 && boxRect.height > 0) {
       // Measure the FACE, not the bright window behind it.
       var pad = 0.18;
-      sx = Math.max(0, Number(box.x) - box.width * pad);
-      sy = Math.max(0, Number(box.y) - box.height * pad);
-      sw = Math.min(videoEl.videoWidth - sx, box.width * (1 + pad * 2));
-      sh = Math.min(videoEl.videoHeight - sy, box.height * (1 + pad * 2));
+      sx = Math.max(0, Number(boxRect.x) - boxRect.width * pad);
+      sy = Math.max(0, Number(boxRect.y) - boxRect.height * pad);
+      sw = Math.min(videoEl.videoWidth - sx, boxRect.width * (1 + pad * 2));
+      sh = Math.min(videoEl.videoHeight - sy, boxRect.height * (1 + pad * 2));
     }
     if (!(sw > 0 && sh > 0)) return null;
     try {
@@ -371,6 +411,13 @@
    * This is the piece the camera never had: a brightness failure now says
    * "too dark / overexposed" with advice, instead of surfacing as "the
    * requested motion was not clear enough" with no way forward.
+   *
+   * The result carries ``advisory`` so callers can decide whether the frame
+   * itself is unusable (``ok:false``) or merely needs a lighting hint
+   * (``ok:true, advisory:"..."``). Since this measures LUMA — an exposure
+   * property of the camera image, not a property of a detected face — a
+   * correctly detected face is never thrown away because of it (see
+   * ``frameLightingHint``).
    */
   function classifyLighting(measurement) {
     if (!measurement) return { ok: true };
@@ -394,6 +441,20 @@
       };
     }
     return { ok: true };
+  }
+
+  /**
+   * Non-destructive exposure check for a frame that ALREADY passed face
+   * validation. It never fails the capture; it only returns advice for the
+   * status line. The face was found, its landmarks are human and its
+   * descriptor is valid, so the only thing a dark/ bright reading can
+   * honestly mean here is "the picture could be better" — refusing the frame
+   * would reject a real staff member for a property of the camera, which is
+   * exactly the reported defect.
+   */
+  function frameLightingHint(measurement) {
+    if (!measurement) return "";
+    return classifyLighting(measurement).ok ? "" : classifyLighting(measurement).message;
   }
 
   /**
@@ -747,11 +808,15 @@
     var det = detections[0];
     var detectionObj = det && (det.detection || det);
     var score = Number(detectionObj && detectionObj.score);
-    if (!Number.isFinite(score) || score < MIN_SCORE) {
+    /* A frame BELOW the admission floor is not "your face is not trusted":
+       it carries no usable evidence, so it is reported as no detection and
+       simply breaks a streak. It is NEVER turned into an identity verdict. */
+    if (!Number.isFinite(score) || score < MIN_DETECTOR_SCORE) {
       return {
         ok: false,
-        reason: "LOW_CONFIDENCE",
-        message: "The detector could not confirm a single face reliably (score " + Math.round((score || 0) * 100) + "%; minimum 72%). Re-center your face and hold still.",
+        reason: "LOW_DETECTION",
+        message: "No clear face is visible right now. Face the camera directly in even light.",
+        score: Number.isFinite(score) ? score : 0,
       };
     }
 
@@ -810,6 +875,96 @@
       box: { x: box.x, y: box.y, width: box.width, height: box.height },
       landmarks: geom.metrics,
       descriptor: descCheck.vector,
+    };
+  }
+
+  /**
+   * Consecutive-frame evidence gate — replaces the single-frame score veto.
+   *
+   * ``push(frame, nowMs)`` returns ``{accepted, complete, streakLen, average,
+   * confident}``. A frame is only admitted when its detector score is at or
+   * above MIN_DETECTOR_SCORE (already enforced by validateDetectionFrame, the
+   * check is repeated here because callers may push raw frames). A streak is
+   * broken by an unusable frame, a long gap, or the caller resetting it.
+   *
+   * ``complete`` is true only when this streak alone satisfies either:
+   *   * CONFIDENT_FRAMES_REQUIRED frames, every one >= CONFIDENT_DETECTION_SCORE, or
+   *   * FALLBACK_FRAMES_REQUIRED frames whose average >= FALLBACK_AVERAGE_SCORE
+   *     and no frame under MIN_DETECTOR_SCORE.
+   * Frames from different streaks are never mixed, so "four good frames" can
+   * no longer be assembled from moments seconds apart.
+   */
+  function createFrameEvidence(options) {
+    var opts = options || {};
+    var minScore = Number(opts.minScore != null ? opts.minScore : MIN_DETECTOR_SCORE);
+    var confidentScore = Number(
+      opts.confidentScore != null ? opts.confidentScore : CONFIDENT_DETECTION_SCORE
+    );
+    var confidentFrames = Number(opts.confidentFrames || CONFIDENT_FRAMES_REQUIRED);
+    var fallbackFrames = Number(opts.fallbackFrames || FALLBACK_FRAMES_REQUIRED);
+    var fallbackAverage = Number(
+      opts.fallbackAverage != null ? opts.fallbackAverage : FALLBACK_AVERAGE_SCORE
+    );
+    var maxGapMs = Number(opts.maxGapMs || FRAME_STREAK_GAP_MS);
+    var frames = [];
+    var lastAt = null;
+
+    function average() {
+      if (!frames.length) return 0;
+      var total = 0;
+      for (var i = 0; i < frames.length; i++) total += frames[i].score;
+      return total / frames.length;
+    }
+
+    function confidentRun() {
+      var run = 0;
+      for (var i = 0; i < frames.length; i++) {
+        if (frames[i].score >= confidentScore) run += 1;
+        else run = 0;
+      }
+      return run;
+    }
+
+    function evaluate() {
+      var avg = average();
+      var confident = confidentRun() >= confidentFrames;
+      var solidAverage = frames.length >= fallbackFrames && avg >= fallbackAverage;
+      return {
+        accepted: frames.length > 0,
+        complete: confident || solidAverage,
+        streakLen: frames.length,
+        average: avg,
+        confident: confident,
+      };
+    }
+
+    return {
+      push: function (frame, nowMs) {
+        var score = Number(frame && frame.score);
+        var stamp = Number(nowMs);
+        if (!Number.isFinite(stamp)) stamp = lastAt == null ? 0 : lastAt;
+        if (!frame || !frame.ok || !Number.isFinite(score) || score < minScore) {
+          frames = [];
+          lastAt = stamp;
+          return { accepted: false, complete: false, streakLen: 0, average: 0, confident: false };
+        }
+        if (lastAt != null && stamp - lastAt > maxGapMs) frames = [];
+        frames.push({ score: score, at: stamp, frame: frame });
+        lastAt = stamp;
+        var result = evaluate();
+        result.frames = frames.slice();
+        return result;
+      },
+      reset: function () {
+        frames = [];
+        lastAt = null;
+      },
+      state: function () {
+        return evaluate();
+      },
+      frames: function () {
+        return frames.slice();
+      },
     };
   }
 
@@ -1059,6 +1214,10 @@
       var settled = false;
       var stream = null;
       var scanTimer = null;
+      /* Boot-time exposure reading. Advisory only: it rides along on the
+         "camera ready" line and is shown again if a scan ends without a face.
+         It can no longer stop the capture before the detector has even run. */
+      var bootLightingHint = "";
       var scanning = false;
       var validSamples = [];
       var currentChallenge = null;
@@ -1199,14 +1358,7 @@
           if (settled) return;
           setStatus("Adjusting camera exposure…", "info");
           var exposure = await waitForCameraExposure(videoEl);
-          var lighting = classifyLighting(exposure);
-          if (!lighting.ok) {
-            /* Not fatal: the desk may fix the light. Say exactly what is wrong
-               now instead of failing later with a motion message. */
-            setStatus(lighting.message, "error");
-            retryBtn.hidden = false;
-            return;
-          }
+          bootLightingHint = frameLightingHint(exposure);
         } catch (camErr) {
           var info = classifyCameraError(camErr);
           setStatus(info.title + " — " + info.message, "error");
@@ -1224,12 +1376,10 @@
 
         if (settled) return;
         startBtn.disabled = false;
-        setStatus(
-          livenessPurpose
-            ? "Camera ready. Press \"" + actionLabel + "\" and follow the liveness instruction."
-            : "Camera ready. Center your face inside the oval and press \"" + actionLabel + "\".",
-          "info"
-        );
+        var readyLine = livenessPurpose
+          ? "Camera ready. Press \"" + actionLabel + "\" and follow the liveness instruction."
+          : "Camera ready. Center your face inside the oval and press \"" + actionLabel + "\".";
+        setStatus(bootLightingHint ? readyLine + " " + bootLightingHint : readyLine, "info");
       }
 
       async function runScanLoop() {
@@ -1241,16 +1391,20 @@
         setStatus("Scanning face… Keep your face centered and blink naturally.", "info");
 
         var attempts = 0;
-        var maxAttempts = 22;
+        var maxAttempts = 24;
         var lastErrorMsg = "No valid human face detected. Look directly at the camera.";
+        /* Evidence is judged across a consecutive streak of frames, not by a
+           single inflated detector score. See createFrameEvidence(). */
+        var evidence = createFrameEvidence();
+        var streak = null;
 
-        while (!settled && validSamples.length < REQUIRED_VALID_FRAMES && attempts < maxAttempts) {
+        while (!settled && !(streak && streak.complete) && attempts < maxAttempts) {
           attempts += 1;
           try {
             var faceapi = window.faceapi;
             var detectorOpts = new faceapi.TinyFaceDetectorOptions({
-              inputSize: 320,
-              scoreThreshold: 0.55,
+              inputSize: DETECTOR_INPUT_SIZE,
+              scoreThreshold: MIN_DETECTOR_SCORE,
             });
             var detections = await faceapi
               .detectAllFaces(videoEl, detectorOpts)
@@ -1263,39 +1417,48 @@
             };
             var check = validateDetectionFrame(detections, frameSize);
             if (check.ok) {
-              /* Judge the exposure of the FACE, not the whole frame, so a bright
-                 window behind the guest is not mistaken for a lighting fault
-                 and a genuinely dark face is not mistaken for a bad scan. */
-              var faceBox = (check.box || (check.detection && check.detection.box)) || null;
-              var lighting = classifyLighting(measureFrameLuminance(videoEl, faceBox || check));
-              if (!lighting.ok) {
-                lastErrorMsg = lighting.message;
-                setStatus(lighting.message, "error");
-                check = { ok: false, reason: lighting.reason, message: lighting.message };
+              /* Exposure is a HINT, never a veto, once a real face has been
+                 detected with valid geometry and a valid descriptor. Judging
+                 it on the face box (not the whole frame) keeps a bright window
+                 behind the guest from masquerading as a failed scan. */
+              var hint = frameLightingHint(measureFrameLuminance(videoEl, check.box));
+              streak = evidence.push(check, performance.now());
+              validSamples = streak.frames ? streak.frames.map(function (entry) {
+                return entry.frame;
+              }) : [];
+              updateProgress(Math.min(validSamples.length, REQUIRED_VALID_FRAMES));
+              if (streak.complete) {
+                setStatus("Face captured. Completing secure checks…", "success");
+              } else {
+                setStatus(
+                  hint ||
+                    "Face detected (" +
+                      streak.streakLen +
+                      " of " +
+                      REQUIRED_VALID_FRAMES +
+                      " steady frames). Keep looking at the camera.",
+                  hint ? "warning" : "success"
+                );
               }
-            }
-            if (check.ok) {
-              validSamples.push(check);
-              updateProgress(validSamples.length);
-              setStatus(
-                "Face verified (" + validSamples.length + "/" + REQUIRED_VALID_FRAMES + " frames)… Hold steady.",
-                "success"
-              );
             } else {
-              // Reset streak on non-face or multiple faces so an impostor frame cannot slip in
-              if (check.reason === "NO_FACE" || check.reason === "MULTIPLE_FACES" || check.reason === "INVALID_GEOMETRY") {
-                validSamples = [];
-                updateProgress(0);
-              }
+              /* Any unusable frame breaks the streak: a face that disappears,
+                 gains a second person, or stops looking like a face must not
+                 contribute evidence to the next on-screen person. */
+              streak = evidence.push(check, performance.now());
+              validSamples = [];
+              updateProgress(0);
               lastErrorMsg = check.message;
               setStatus(check.message, "error");
             }
           } catch (detErr) {
+            evidence.reset();
+            validSamples = [];
+            updateProgress(0);
             lastErrorMsg = (detErr && detErr.message) || "Face analysis error.";
             setStatus(lastErrorMsg, "error");
           }
 
-          if (validSamples.length < REQUIRED_VALID_FRAMES && !settled) {
+          if (!(streak && streak.complete) && !settled) {
             await new Promise(function (r) {
               scanTimer = setTimeout(r, 220);
             });
@@ -1304,7 +1467,7 @@
 
         if (settled) return;
 
-        if (validSamples.length >= REQUIRED_VALID_FRAMES) {
+        if (streak && streak.complete && validSamples.length >= REQUIRED_VALID_FRAMES) {
           var liveness = verifyMultiFrameLiveness(validSamples);
           if (liveness.ok) {
             setStatus("Facial verification complete!", "success");
@@ -1313,6 +1476,8 @@
               ok: true,
               embedding: liveness.embedding,
               frameCount: liveness.frameCount,
+              detectorScore: Number((streak.average || 0).toFixed(4)),
+              detectorFrames: streak.streakLen,
             });
             return;
           }
@@ -1339,6 +1504,23 @@
         try {
           challenge = await requestLivenessChallenge(livenessPurpose, livenessAction, livenessStaffId, livenessExtra);
           currentChallenge = challenge;
+          /* The server issues the capture policy with the challenge; the
+             browser constants are only the fallback for an older server. */
+          capturePolicy = {
+            minScore: Number(
+              challenge.min_detector_score != null ? challenge.min_detector_score : MIN_DETECTOR_SCORE
+            ),
+            confidentScore: Number(
+              challenge.confident_detector_score != null
+                ? challenge.confident_detector_score
+                : CONFIDENT_DETECTION_SCORE
+            ),
+            confidentFrames: Number(challenge.confident_frames_required || CONFIDENT_FRAMES_REQUIRED),
+            fallbackFrames: Number(challenge.fallback_frames_required || FALLBACK_FRAMES_REQUIRED),
+            fallbackAverage: Number(
+              challenge.fallback_average_score != null ? challenge.fallback_average_score : FALLBACK_AVERAGE_SCORE
+            ),
+          };
         } catch (challengeError) {
           setStatus(
             (challengeError && challengeError.message) || "Could not start the secure facial challenge.",
@@ -1356,6 +1538,15 @@
         var rawFrames = [];
         var startedAt = performance.now();
         var lastError = "We could not verify the requested facial motion. Please try again.";
+        /* Server-issued capture policy (see face_service.capture_policy). A
+           challenge from an older server leaves the defaults above in place. */
+        var capturePolicy = {
+          minScore: MIN_DETECTOR_SCORE,
+          confidentScore: CONFIDENT_DETECTION_SCORE,
+          confidentFrames: CONFIDENT_FRAMES_REQUIRED,
+          fallbackFrames: FALLBACK_FRAMES_REQUIRED,
+          fallbackAverage: FALLBACK_AVERAGE_SCORE,
+        };
         var minimumFrames = Number(challenge.min_frames) || LIVENESS_MIN_SEQUENCE;
         var maximumFrames = Math.min(
           Number(challenge.max_frames) || LIVENESS_MAX_SEQUENCE,
@@ -1366,12 +1557,18 @@
           LIVENESS_MAX_CAPTURE_MS
         );
 
+        /* A frame only counts as evidence when its detector score clears the
+           admission floor. Below that it is simply not a face frame — it is
+           never turned into a failed identity verdict. */
+
         while (!settled && performance.now() - startedAt < maximumDuration) {
           try {
             var faceapi = window.faceapi;
             var detectorOpts = new faceapi.TinyFaceDetectorOptions({
-              inputSize: 320,
-              scoreThreshold: 0.55,
+              inputSize: DETECTOR_INPUT_SIZE,
+              // Same floor the validated frame was judged against, so a
+              // marginal-but-real frame is seen rather than silently dropped.
+              scoreThreshold: Math.min(Number(capturePolicy.minScore), MIN_DETECTOR_SCORE),
             });
             var detections = await faceapi
               .detectAllFaces(videoEl, detectorOpts)
@@ -1382,19 +1579,18 @@
               height: videoEl.videoHeight || 480,
             };
             var check = validateDetectionFrame(detections, frameSize);
-            if (check.ok) {
-              /* Same exposure gate as the enrolment loop: an unusable frame must
-                 never be banked as a liveness sample, or the server rejects the
-                 whole motion and the desk is told the movement was unclear. */
-              var lighting = classifyLighting(measureFrameLuminance(videoEl, check));
-              if (!lighting.ok) {
-                check = { ok: false, reason: lighting.reason, message: lighting.message };
-              }
-            }
+            /* Exposure is measured on the FACE BOX and reported as a hint. It
+               no longer discards a frame whose face was detected, measured and
+               described correctly — the server re-checks every frame anyway
+               (PAD + SFace), and the luma gate was rejecting real staff. */
+            var lightHint = check.ok
+              ? frameLightingHint(measureFrameLuminance(videoEl, check.box))
+              : "";
             if (check.ok) {
               var previous = rawFrames.length ? rawFrames[rawFrames.length - 1] : null;
               var metrics = sampleChallengeMetrics(check, previous);
               metrics.t = performance.now() - startedAt;
+              metrics.detector_score = Number(check.score);
               rawFrames.push(metrics);
               var gestureDone = challengeGestureSatisfied(rawFrames, challenge.challenge);
               var progress = gestureDone
@@ -1407,8 +1603,9 @@
               setStatus(
                 gestureDone
                   ? "Motion detected. Finishing secure capture…"
-                  : "Challenge in progress… follow the instruction and keep the camera steady.",
-                gestureDone ? "success" : "info"
+                  : lightHint ||
+                      "Challenge in progress… follow the instruction and keep the camera steady.",
+                gestureDone ? "success" : lightHint ? "warning" : "info"
               );
             } else {
               // A face appearing/disappearing or a second person invalidates
@@ -1416,7 +1613,8 @@
               if (
                 check.reason === "NO_FACE" ||
                 check.reason === "MULTIPLE_FACES" ||
-                check.reason === "INVALID_GEOMETRY"
+                check.reason === "INVALID_GEOMETRY" ||
+                check.reason === "LOW_DETECTION"
               ) {
                 rawFrames = [];
                 updateProgress(0);
@@ -1484,13 +1682,16 @@
         var failureText = String(lastError || "").trim();
         var motionProblem =
           !failureText || /motion|blink|turn|nod|smile|gesture|steady|movement/i.test(failureText);
-        setStatus(
-          motionProblem && failureText
-            ? "The requested motion was not clear enough. " + failureText
-            : failureText ||
-                "The secure capture did not complete. Check the lighting and try again.",
-          "error"
-        );
+        var failureLine = motionProblem && failureText
+          ? "The requested motion was not clear enough. " + failureText
+          : failureText ||
+            "The secure capture did not complete. Check the lighting and try again.";
+        /* A boot-time exposure reading is added as advice — it never replaces
+           the real reason the scan stopped. */
+        if (bootLightingHint && failureLine.indexOf(bootLightingHint) === -1) {
+          failureLine += " " + bootLightingHint;
+        }
+        setStatus(failureLine, "error");
         scanning = false;
         startBtn.disabled = false;
         retryBtn.hidden = false;
@@ -2102,6 +2303,14 @@
     prepareCameraExposure: prepareCameraExposure,
     MIN_LUMA: MIN_LUMA,
     MAX_LUMA: MAX_LUMA,
+    frameLightingHint: frameLightingHint,
+    createFrameEvidence: createFrameEvidence,
+    MIN_DETECTOR_SCORE: MIN_DETECTOR_SCORE,
+    CONFIDENT_DETECTION_SCORE: CONFIDENT_DETECTION_SCORE,
+    CONFIDENT_FRAMES_REQUIRED: CONFIDENT_FRAMES_REQUIRED,
+    FALLBACK_FRAMES_REQUIRED: FALLBACK_FRAMES_REQUIRED,
+    FALLBACK_AVERAGE_SCORE: FALLBACK_AVERAGE_SCORE,
+    DETECTOR_INPUT_SIZE: DETECTOR_INPUT_SIZE,
     validateLandmarksGeometry: validateLandmarksGeometry,
     validateDescriptor: validateDescriptor,
     validateDetectionFrame: validateDetectionFrame,

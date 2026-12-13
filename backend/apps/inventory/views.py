@@ -61,6 +61,7 @@ from .services.inventory_service import (
     record_stock_issuance, transfer_stock, unit_label, update_purchase_order,
 )
 
+from .services.stock_history import annotate_stock_history
 from .services.stock_routing import (
     KITCHEN_ISSUE, LEGACY_KITCHEN, MANUAL_STOCK_OUT, kitchen_issue_query,
     legacy_kitchen_query, locations_with_role, manual_stock_out_query,
@@ -645,7 +646,12 @@ class StockBalanceListView(APIView):
 
         facets = queryset if needs_facets else None
         ordering = self.ORDERINGS.get(params.get("ordering"), self.ORDERINGS["sku"])
-        ordered_qs = queryset.order_by(*ordering)
+        # Cumulative Stock-at-Hand columns (opening, general total, last
+        # replenishment, last issue, total issued, balance, last updated) are
+        # attached as correlated subqueries over the append-only movement
+        # ledger: still ONE query for the page, no denormalised counters, and
+        # nothing that can reset daily or on refresh.
+        ordered_qs = annotate_stock_history(queryset).order_by(*ordering)
         if stock_status in ("OUT_OF_STOCK", "NEEDS_REORDER") and unstocked_items and default_loc is not None:
             virtual_balances = [
                 StockBalance(

@@ -478,8 +478,17 @@ def _folio_clearance_payload(booking, *, user=None):
         # is delivered. If an order somehow has no charge transaction it is still
         # a liability — state it rather than let the desk hand over a bill that
         # is short of what the guest consumed.
+        from apps.pos.services.order_classification import exclude_minimart_orders
+
         for order in (
-            PosOrder.objects.filter(stay=stay, charge_transaction__isnull=True)
+            # A Mini Mart sale is settled by the Mini Mart module: a walk-in
+            # sale carries its own tender (or none is owed), and a folio-charged
+            # sale posts its receivable through the same charge path room
+            # service uses. It must never be re-billed from a checkout
+            # clearance list, and it must never read as a Room Service request.
+            exclude_minimart_orders(
+                PosOrder.objects.filter(stay=stay, charge_transaction__isnull=True)
+            )
             .exclude(status__in=[PosOrder.Status.CANCELLED, PosOrder.Status.VOIDED,
                                  PosOrder.Status.DRAFT])
             .order_by("created_at")

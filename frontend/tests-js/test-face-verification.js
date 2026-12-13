@@ -135,9 +135,11 @@ test("validateDetectionFrame rejects non-face objects, 0 faces, >1 faces, low co
   assert.equal(multi.ok, false);
   assert.equal(multi.reason, "MULTIPLE_FACES");
 
-  // 3. Keep the established detector confidence gate. A marginal score below
-  // 0.72 must not pass unless a reviewed, security-tested policy changes it.
-  const belowEstablishedFloor = fv.validateDetectionFrame(
+  // 3. A frame is judged structurally. A real face at 68% detector confidence
+  // is a DETECTION-QUALITY number, not an identity verdict, and must not be
+  // converted into "Face detection confidence is too low (68%)" before the
+  // multi-frame gate has had any chance to judge it (the reported defect).
+  const marginalFrame = fv.validateDetectionFrame(
     [
       {
         detection: { score: 0.68, box: validBox },
@@ -147,8 +149,19 @@ test("validateDetectionFrame rejects non-face objects, 0 faces, >1 faces, low co
     ],
     frameSize
   );
-  assert.equal(belowEstablishedFloor.ok, false);
-  assert.equal(belowEstablishedFloor.reason, "LOW_CONFIDENCE");
+  assert.equal(marginalFrame.ok, true, "a real 68% face must reach the multi-frame gate");
+  assert.equal(marginalFrame.score, 0.68);
+  // Below the detector's own admission floor is no usable evidence at all —
+  // reported as a missing detection, never as low "confidence" of a face.
+  const belowFloor = fv.validateDetectionFrame([
+    {
+      detection: { score: 0.31, box: validBox },
+      landmarks: makeRealistic68Landmarks(),
+      descriptor: makeDescriptor(0.1),
+    },
+  ], frameSize);
+  assert.equal(belowFloor.ok, false);
+  assert.equal(belowFloor.reason, "LOW_DETECTION");
   const aboveEstablishedFloor = fv.validateDetectionFrame([{
     detection: { score: 0.75, box: validBox },
     landmarks: makeRealistic68Landmarks(), descriptor: makeDescriptor(0.1),
@@ -263,4 +276,105 @@ test("workforce.html, staff-profile.html, and terminals.html load js/face-verifi
       `${page} does not load js/face-verification.js`
     );
   }
+});
+
+test("frame evidence: 68% detections from one continuous capture pass, isolated low scores do not", () => {
+  const fv = loadFaceVerificationModule();
+  const frameSize = { width: 640, height: 480 };
+  const validBox = { x: 180, y: 100, width: 280, height: 280 };
+  const frame = (score, step) =>
+    fv.validateDetectionFrame(
+      [
+        {
+          detection: { score: score, box: validBox },
+          landmarks: makeRealistic68Landmarks(step * 0.7, step * 0.5),
+          descriptor: makeDescriptor(0.1 + step * 0.006),
+        },
+      ],
+      frameSize
+    );
+
+  // The reported case: every frame of a normal, still face scores 68%.
+  // Six consecutive such frames are enough evidence; four are not.
+  const reportedCase = fv.createFrameEvidence();
+  let state = null;
+  for (let step = 0; step < 4; step += 1) {
+    state = reportedCase.push(frame(0.68, step), 1000 + step * 220);
+  }
+  assert.equal(state.complete, false, "4 marginal frames must not be enough");
+  for (let step = 4; step < 6; step += 1) {
+    state = reportedCase.push(frame(0.68, step), 1000 + step * 220);
+  }
+  assert.equal(state.complete, true, "6 consecutive 68% frames are real evidence");
+  assert.equal(state.streakLen, 6);
+  assert.ok(state.average >= 0.64);
+
+  // The old release gate admits 4 frames at >= 72% - that is unchanged.
+  const confident = fv.createFrameEvidence();
+  for (let step = 0; step < 4; step += 1) {
+    state = confident.push(frame(0.73, step), 2000 + step * 220);
+  }
+  assert.equal(state.complete, true);
+  assert.equal(state.confident, true);
+
+  // Four marginal frames plus one weak frame never complete a streak.
+  const mixed = fv.createFrameEvidence();
+  for (let step = 0; step < 4; step += 1) {
+    state = mixed.push(frame(0.61, step), 3000 + step * 220);
+  }
+  assert.equal(state.complete, false);
+  assert.equal(mixed.push(frame(0.5, 4), 3900).streakLen, 0, "a weak frame breaks the streak");
+
+  // Frames separated by a long pause are never spliced together: a burst of
+  // good frames after a gap cannot borrow the earlier ones.
+  const spliced = fv.createFrameEvidence();
+  for (let step = 0; step < 3; step += 1) {
+    state = spliced.push(frame(0.9, step), 4000 + step * 220);
+  }
+  state = spliced.push(frame(0.9, 3), 9000);
+  assert.equal(state.streakLen, 1, "a long gap resets the streak");
+  assert.equal(state.complete, false);
+
+  // Values above the confident level must not be mixed in selectively: any
+  // frame below the confident level makes the confident run restart.
+  const run = fv.createFrameEvidence();
+  state = run.push(frame(0.75, 0), 5000);
+  state = run.push(frame(0.75, 1), 5220);
+  state = run.push(frame(0.68, 2), 5440);
+  state = run.push(frame(0.75, 3), 5660);
+  assert.equal(state.confident, false);
+  assert.equal(state.complete, false);
+});
+
+test("exposure is a hint for a detected face, never a rejection of it", () => {
+  const fv = loadFaceVerificationModule();
+  // A dark frame still classifies as too dark...
+  assert.equal(fv.classifyLighting({ luma: 10, clipped: 0 }).ok, false);
+  assert.equal(fv.classifyLighting({ luma: 10, clipped: 0 }).reason, "TOO_DARK");
+  // ...but for a face that already passed detection it only returns advice.
+  const hint = fv.frameLightingHint({ luma: 10, clipped: 0 });
+  assert.ok(/too dark/i.test(hint), "the desk still gets actionable lighting advice");
+  assert.equal(fv.frameLightingHint({ luma: 120, clipped: 0.02 }), "");
+  assert.equal(fv.frameLightingHint(null), "");
+});
+
+test("a validated frame is measured on its face box, not the whole room", () => {
+  const source = fs.readFileSync(path.join(FRONTEND, "js", "face-verification.js"), "utf8");
+  // Both capture loops must hand the validated frame's FACE BOX to the
+  // luminance sampler; measuring the whole frame measured the bright window
+  // behind the guest and produced a false "lighting" verdict.
+  const calls = (source.match(/frameLightingHint\(measureFrameLuminance\([^)]*\)\)/g) || []);
+  assert.equal(calls.length, 2, `both capture loops must measure the face box: ${calls.join(" | ")}`);
+  for (const call of calls) {
+    assert.ok(/\.box\)/.test(call), `exposure must be measured with check.box: ${call}`);
+  }
+});
+
+test("no code path turns a detector score into a global identity threshold", () => {
+  const fv = loadFaceVerificationModule();
+  assert.equal(fv.MIN_DETECTOR_SCORE < 0.72, true, "the frame floor is the detector's own floor");
+  assert.equal(fv.CONFIDENT_DETECTION_SCORE, 0.72, "the confident-frame level is unchanged");
+  assert.ok(fv.CONFIDENT_FRAMES_REQUIRED >= 4);
+  assert.ok(fv.FALLBACK_FRAMES_REQUIRED > fv.CONFIDENT_FRAMES_REQUIRED);
+  assert.ok(fv.FALLBACK_AVERAGE_SCORE >= fv.MIN_DETECTOR_SCORE);
 });

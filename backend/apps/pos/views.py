@@ -157,8 +157,12 @@ def _table_order_scope(*, off_session: bool):
     if off_session:
         # ``code`` is unique per table, so matching on it cannot merge two
         # tables. Case-insensitive because the value is free text.
-        return Q(table_session__isnull=True, table_number__iexact=OuterRef("code"))
-    return Q(table_session__table=OuterRef("pk"))
+        scope = Q(table_session__isnull=True, table_number__iexact=OuterRef("code"))
+    else:
+        scope = Q(table_session__table=OuterRef("pk"))
+    # A retail sale is never restaurant-table business; classify it out here
+    # too because the money/count subqueries share this scope.
+    return scope & Q(minimart_sale__isnull=True)
 
 
 def _table_money_subquery(field: str, *, off_session: bool):
@@ -341,12 +345,34 @@ def _order_detail_queryset():
     )
 
 
+def _exclude_minimart_orders(queryset):
+    """Drop retail Mini Mart sales from a POS/Room Service order query.
+
+    Mini Mart records share the POS ledger models, so the POS API must classify
+    them out explicitly. Two independent, ordered criteria are used:
+
+    1. the durable ``minimart_sale`` relation (a Mini Mart sale always has one
+       POS order and one sale row), and
+    2. the legacy ``metadata.minimart`` flag written by older releases.
+
+    The rule itself lives in ``apps.pos.services.order_classification`` so the
+    POS screens, the Room Service screens and the finance outlet reports all
+    classify an order the same way. See that module for why a positive
+    ``IS NULL OR = false`` predicate is required instead of
+    ``exclude(metadata__minimart=True)`` (SQL NULL semantics made the previous
+    ``exclude()`` drop EVERY POS order, not only retail sales).
+    """
+    from .services.order_classification import exclude_minimart_orders
+
+    return exclude_minimart_orders(queryset)
+
+
 def _get_order(reference, *, detail=False):
     # Retail Mini Mart sales are administered by the Mini Mart subsystem, even
     # though legacy-compatible records share POS ledger models. A guessed or
     # copied POS order URL must never retrieve or mutate a retail sale.
-    order = (_order_detail_queryset() if detail else _order_queryset()).exclude(
-        metadata__minimart=True,
+    order = _exclude_minimart_orders(
+        _order_detail_queryset() if detail else _order_queryset()
     ).filter(reference=reference).first()
     if order is None:
         raise NotFound("POS order not found.")
@@ -1102,8 +1128,13 @@ class PosOrderListCreateView(APIView):
     pagination_class = StandardPagination
 
     def get(self, request):
-        queryset = _order_queryset().filter(mode__in=_allowed_order_modes(request.user)).exclude(
-            metadata__minimart=True,
+        # This endpoint backs the combined POS / Room Service register. Every
+        # genuine mode (room service, restaurant, bar, takeaway) is returned
+        # exactly as before; only Mini Mart retail sales are classified out,
+        # by relation AND legacy flag, so neither their sales nor their
+        # outstanding balances can be collected from this screen.
+        queryset = _exclude_minimart_orders(
+            _order_queryset().filter(mode__in=_allowed_order_modes(request.user))
         )
         if mode := (request.query_params.get("mode") or "").strip().upper():
             if mode not in PosOrder.Mode.values:

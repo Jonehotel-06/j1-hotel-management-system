@@ -745,9 +745,19 @@ def settle_outstanding_balance(
                 )
             bill_laundry_order(order=order, actor=actor)
             billed_requests.append(order.reference)
+        # Mini Mart retail sales carry a stay and a folio, so they would
+        # otherwise be swept up here and posted to FOOD_BEVERAGE_REVENUE by
+        # bill_unbilled_order_charge — while the Mini Mart's own posting path
+        # books the same sale to OTHER_OPERATING_REVENUE. Excluding them from
+        # this POS/folio clearance keeps one sale on one revenue line and lets
+        # the Mini Mart settle through its own (idempotent) charge.
+        from apps.pos.services.order_classification import exclude_minimart_orders
+
         unbilled_pos_orders = list(
-            PosOrder.objects.select_for_update()
-            .filter(stay=stay, charge_transaction__isnull=True)
+            exclude_minimart_orders(
+                PosOrder.objects.select_for_update()
+                .filter(stay=stay, charge_transaction__isnull=True)
+            )
             .exclude(
                 status__in=[
                     PosOrder.Status.CANCELLED,

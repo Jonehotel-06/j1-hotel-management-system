@@ -1413,8 +1413,12 @@ def settle_table_outstanding(
     except RestaurantTable.DoesNotExist as exc:
         raise ValidationError("Restaurant table not found.") from exc
 
+    from .order_classification import exclude_minimart_orders
+
     candidates = list(
-        PosOrder.objects.select_for_update()
+        # A retail sale must never be collectable from a restaurant table's
+        # outstanding balance: it is owned and settled by the Mini Mart module.
+        exclude_minimart_orders(PosOrder.objects.select_for_update())
         .filter(
             Q(table_session__table_id=table.pk)
             | Q(table_session__isnull=True, table_number__iexact=table.code)
