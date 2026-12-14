@@ -79,9 +79,9 @@ const ROW = {
 
 test("the table head declares every required Stock at Hand column", () => {
   for (const heading of [
-    "Stock Item", "Opening Stock", "General Total", "Last Replenished",
-    "Last Replenishment Date", "Last Issued Out", "Last Issue Date",
-    "Total Issued", "Balance", "Last Updated",
+    "Stock Item", "Opening Stock", "General Total", "Last Received",
+    "Last Receipt Date", "Last Given Out", "Last Given Out Date",
+    "Total Given Out", "Balance", "Last Updated",
   ]) {
     assert.ok(PAGE.includes(`>${heading}`), `the table head is missing "${heading}"`);
   }

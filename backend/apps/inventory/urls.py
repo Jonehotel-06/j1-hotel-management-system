@@ -21,6 +21,7 @@ urlpatterns = [
     path("valuation-report/", views.StockValuationReportView.as_view(), name="valuation-report"),
     path("profitability/filters/", views.ProductProfitabilityFiltersView.as_view(), name="profitability-filters"),
     path("movements/", views.StockMovementListView.as_view(), name="movements"),
+    path("movement-ledger-report/", views.StockMovementLedgerReportView.as_view(), name="movement-ledger-report"),
     path("recipes/", views.StockRecipeListCreateView.as_view(), name="recipes"),
     path("recipes/<str:reference>/retire/", views.StockRecipeRetireView.as_view(), name="recipe-retire"),
     path("consumption-requests/", views.StockConsumptionRequestListView.as_view(), name="consumption-requests"),

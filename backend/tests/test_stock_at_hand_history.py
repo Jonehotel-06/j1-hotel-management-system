@@ -239,6 +239,51 @@ class StockAtHandApiTests(BaseAPITestCase):
             self.assertIn(key, row, f"{key} must stay for existing clients")
         self.assertEqual(Decimal(row["quantity_on_hand"]), Decimal("22.0000"))
 
+    def test_movement_ledger_report_computes_previous_balance_in_sequence(self):
+        response = self.client.get(
+            "/api/admin/inventory/movement-ledger-report/",
+            {"category": "Housekeeping", "location_id": self.location.pk, "page_size": 100},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        rows = response.data["data"]
+        receipts = [row for row in rows if row["type"] == StockMovement.Type.RECEIPT]
+        self.assertEqual([Decimal(row["previous_balance"]) for row in receipts], [
+            Decimal("2.0000"), Decimal("8.0000"), Decimal("18.0000"),
+        ])
+        self.assertEqual([Decimal(row["balance_after"]) for row in receipts], [
+            Decimal("8.0000"), Decimal("18.0000"), Decimal("22.0000"),
+        ])
+        self.assertTrue(all(row["location_name"] == "Main Store" for row in rows))
+
+    def test_selected_receipt_snapshot_returns_only_that_event_with_prior_balance(self):
+        receipt = StockMovement.objects.filter(item=self.item, type=StockMovement.Type.RECEIPT).order_by("occurred_at", "pk")[1]
+        response = self.client.get(
+            "/api/admin/inventory/movement-ledger-report/",
+            {"movement_id": receipt.pk, "page_size": 10}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        rows = response.data["data"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["id"], receipt.pk)
+        self.assertEqual(Decimal(rows[0]["previous_balance"]), Decimal("8.0000"))
+        self.assertEqual(Decimal(rows[0]["balance_after"]), Decimal("18.0000"))
+
+    def test_movement_ledger_report_category_filter_excludes_other_categories(self):
+        other = StockItem.objects.create(
+            sku="WATER-OTHER", name="Water", category="Soft Drinks", base_unit="BOTTLE",
+            standard_cost="1.00", reorder_level="0",
+        )
+        record_opening_stock(item=other, location=self.location, quantity="9",
+                             actor=self.manager, idempotency_key="other-open")
+        response = self.client.get(
+            "/api/admin/inventory/movement-ledger-report/", {"category": "Housekeeping", "page_size": 100},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["data"])
+        self.assertEqual({row["category"] for row in response.data["data"]}, {"Housekeeping"})
+
     def test_search_and_filters_still_work_with_history_attached(self):
         response = self.client.get(self.BALANCES, {"search": "towel"}, format="json")
         self.assertEqual(response.status_code, 200)

@@ -803,6 +803,71 @@ class StockItemReplenishView(StockRecordingMixin, APIView):
 
 
 @extend_schema(tags=["Admin · Inventory"], summary="List immutable stock movement ledger")
+class StockMovementLedgerReportView(APIView):
+    """Read-only category-filtered ledger with an exact running previous balance."""
+    permission_classes = [HasCapability]; required_capability = "inventory.manage"
+
+    def get(self, request):
+        from django.db.models import OuterRef, Subquery
+        category = (request.query_params.get("category") or "").strip()
+        location_id = _positive_int_param(request, "location_id")
+        queryset = StockMovement.objects.select_related("item", "location", "actor").order_by("occurred_at", "pk")
+        if category and category != "__all__":
+            if category == "__uncategorized__":
+                queryset = queryset.alias(category_key=Lower(Trim("item__category"))).filter(category_key="")
+            else:
+                queryset = queryset.filter(item__category__iexact=category)
+        if location_id:
+            if not StockLocation.objects.filter(pk=location_id).exists():
+                raise ValidationError({"location_id": "Select an existing stock location."})
+            queryset = queryset.filter(location_id=location_id)
+        if movement_type := request.query_params.get("type"):
+            allowed_types = {choice for choice, _ in StockMovement.Type.choices}
+            if movement_type not in allowed_types:
+                raise ValidationError({"type": "Select a valid stock movement type."})
+            queryset = queryset.filter(type=movement_type)
+        if department := request.query_params.get("department"):
+            queryset = queryset.filter(department=department)
+        report_workflows = {KITCHEN_ISSUE: kitchen_issue_query, LEGACY_KITCHEN: legacy_kitchen_query,
+                            MANUAL_STOCK_OUT: manual_stock_out_query}
+        workflow = request.query_params.get("workflow")
+        if workflow:
+            if workflow not in report_workflows:
+                raise ValidationError({"workflow": "Select a valid issue workflow."})
+            queryset = queryset.filter(report_workflows[workflow]())
+        if item_id := _positive_int_param(request, "item_id"):
+            queryset = queryset.filter(item_id=item_id)
+        if movement_id := _positive_int_param(request, "movement_id"):
+            queryset = queryset.filter(pk=movement_id)
+        start_date = end_date = None
+        if start := request.query_params.get("start"):
+            start_date = parse_date(start)
+            if start_date is None: raise ValidationError({"start": "Use ISO date format YYYY-MM-DD."})
+            lower, _ = hotel_date_bounds(start_date, start_date)
+            queryset = queryset.filter(occurred_at__gte=lower)
+        if end := request.query_params.get("end"):
+            end_date = parse_date(end)
+            if end_date is None: raise ValidationError({"end": "Use ISO date format YYYY-MM-DD."})
+            _, upper = hotel_date_bounds(end_date, end_date)
+            queryset = queryset.filter(occurred_at__lt=upper)
+        if start_date and end_date and end_date < start_date:
+            raise ValidationError({"end": "End date cannot be before start date."})
+        prior = StockMovement.objects.filter(item_id=OuterRef("item_id"), location_id=OuterRef("location_id")).filter(
+            Q(occurred_at__lt=OuterRef("occurred_at")) | Q(occurred_at=OuterRef("occurred_at"), pk__lt=OuterRef("pk"))
+        ).order_by().values("item_id").annotate(total=Sum("quantity_delta")).values("total")[:1]
+        queryset = queryset.annotate(previous_balance=Coalesce(Subquery(prior), Value(Decimal("0"))))
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        data = StockMovementSerializer(page, many=True).data
+        for row, movement in zip(data, page):
+            row["id"] = movement.pk
+            row["previous_balance"] = str(movement.previous_balance)
+            row["balance_after"] = str(movement.previous_balance + movement.quantity_delta)
+            row["location_name"] = movement.location.name
+            row["category"] = movement.item.category or ""
+        return paginator.get_paginated_response(data)
+
+
 class StockMovementListView(APIView):
     permission_classes = [HasCapability]; required_capability = "inventory.manage"
     def get(self, request):

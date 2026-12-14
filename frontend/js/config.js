@@ -420,6 +420,7 @@
     roomInspectionReports:         "/api/rooms/inspection/reports/mine/",
     roomInspectionReportsReview:  "/api/rooms/inspection/reports/review/",
     inventoryMovements:           "/api/admin/inventory/movements/",
+    inventoryMovementLedgerReport: "/api/admin/inventory/movement-ledger-report/",
     inventoryRecipes:             "/api/admin/inventory/recipes/",
     inventoryConsumptionRequests: "/api/admin/inventory/consumption-requests/",
     inventoryProcessPendingConsumption: "/api/admin/inventory/consumption-requests/process-pending/",
