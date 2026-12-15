@@ -915,6 +915,25 @@ const API = (() => {
     return get(`${base}/${encodeURIComponent(itemId)}/reorder-context/`, opts);
   }
 
+  /* Bar Store daily stock account (bin card). URL construction stays here so
+     pages never hard-code deployment paths. */
+  async function barStoreSessionDetail(reference, params, opts = {}) {
+    const base = resourceEp("barStoreSessions");
+    if (!base) throw notConfigured("barStoreSessions");
+    return get(`${base}/${encodeURIComponent(reference)}/`, { params, ...opts });
+  }
+  async function barStoreSessionRecords(reference, kind, params, opts = {}) {
+    const base = resourceEp("barStoreSessions");
+    if (!base) throw notConfigured("barStoreSessions");
+    const safeKind = String(kind || "").split("/").filter(Boolean).map(encodeURIComponent).join("/");
+    return get(`${base}/${encodeURIComponent(reference)}/${safeKind}/`, { params, ...opts });
+  }
+  async function barStoreItemHistory(itemId, params, opts = {}) {
+    const base = resourceEp("barStoreItems");
+    if (!base) throw notConfigured("barStoreItems");
+    return get(`${base}/${encodeURIComponent(itemId)}/history/`, { params, ...opts });
+  }
+
   /* D1 — housekeeping room readiness: the not-ready board and the
      receptionist "mark clean" release
      (POST /api/admin/housekeeping/rooms/{room_number}/mark-clean/). URL
@@ -1443,6 +1462,7 @@ const API = (() => {
     getNotifications, getUnreadCount, markNotificationRead, markAllNotificationsRead, getNotification,
     // Staff resources + actions
     list, getOne, getStaffBookingReceipt, create, update, remove, resourceAction, inventoryReorderContext,
+    barStoreSessionDetail, barStoreSessionRecords, barStoreItemHistory,
     housekeepingRoomsNotReady, housekeepingMarkRoomClean,
     rescheduleBooking, getOccupancyCalendar, listMissedBookings, listLateArrivals,
     listGuestDiscounts, createGuestDiscount, updateGuestDiscount, deactivateGuestDiscount,

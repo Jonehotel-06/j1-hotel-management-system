@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head><meta charset="UTF-8">
+<script>
+/* Pre-paint theme (anti-flash): apply the stored/system theme BEFORE any content paints. */
+(function(){try{var k="jone.theme";var s=window["local"+"Storage"];var raw=(s&&s.getItem(k))||null;var v=null;try{v=JSON.parse(raw);}catch(e){v=raw;}if(v!=="dark"&&v!=="light"){v=(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light";}document.documentElement.setAttribute("data-theme",v);document.documentElement.style.colorScheme=v;}catch(e){}})();
+</script><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="robots" content="noindex, nofollow"><title>Bar Store | J-ONE Staff</title><meta name="theme-color" content="#373435"><link rel="icon" href="../favicon/favicon-32.png" sizes="32x32"><link rel="stylesheet" href="../css/main.css?v=1.1.35">
+<link rel="manifest" href="/dashboard/manifest.webmanifest">
+<meta name="application-name" content="J-ONE Staff">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="J-ONE Staff">
+<link rel="apple-touch-icon" sizes="180x180" href="/favicon/apple-touch-icon-180.png"><style>
+.op-tabs{display:flex;gap:.5rem;flex-wrap:wrap;margin-bottom:1rem}
+.op-tabs .is-active{background:var(--color-primary);color:var(--color-primary-ink);border-color:var(--color-primary)}
+/* Bar Store daily stock account (bin card) — scoped to this page only. */
+.bs-banner{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;margin:0 0 1rem;padding:.75rem 1rem;border:1px solid var(--color-border,#d6d5d3);border-radius:.65rem;background:var(--color-surface-alt,rgba(0,0,0,.02))}
+.bs-pill{display:inline-block;padding:.22rem .65rem;border-radius:999px;font-size:.72rem;font-weight:700;letter-spacing:.08em}
+.bs-pill-open{background:rgba(24,120,82,.12);color:rgb(24,120,82)}
+.bs-pill-closed{background:rgba(38,26,13,.1);color:rgba(38,26,13,.8)}
+.bs-pill-idle{background:rgba(160,90,20,.14);color:rgb(160,90,20)}
+.bs-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-left:auto}
+.bs-summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.75rem;padding:.75rem 1rem;border:1px solid var(--color-border,#d6d5d3);border-radius:.65rem;margin-bottom:1rem;background:var(--color-surface-alt,rgba(0,0,0,.02))}
+.bs-money{font-size:1.3rem}
+/* The bin-card table: the twelve paper-card headings, Item Name sticky left. */
+.bs-table-wrap{overflow-x:auto;max-width:100%}
+.bs-table{width:100%;min-width:1420px;border-collapse:separate;border-spacing:0}
+.bs-table th,.bs-table td{padding:.62rem .8rem;border-bottom:1px solid var(--color-border,#d6d5d3);text-align:left;vertical-align:top;white-space:nowrap}
+.bs-table thead th{font-size:.72rem;letter-spacing:.07em;text-transform:uppercase;opacity:.85;position:sticky;top:0;background:var(--color-surface,#fff);z-index:1}
+.bs-table .num{text-align:right;font-variant-numeric:tabular-nums}
+.bs-table .bs-sticky{position:sticky;left:0;background:var(--color-surface,#fff);z-index:2;border-right:1px solid var(--color-border,#d6d5d3);white-space:normal;min-width:190px}
+.bs-table thead .bs-sticky{z-index:3}
+.bs-table tbody tr:nth-child(even) td{background:var(--color-surface-alt,rgba(0,0,0,.025))}
+.bs-table tbody tr:nth-child(even) .bs-sticky{background:var(--color-surface-alt,rgba(0,0,0,.025))}
+.bs-filters{display:flex;flex-wrap:wrap;gap:.65rem;align-items:end;margin-bottom:1rem}
+.bs-filters .field{margin:0;min-width:170px}
+.bs-filters .input,.bs-filters .select{min-height:42px}
+.bs-actions-row{display:flex;flex-wrap:wrap;gap:.5rem}
+@media(max-width:720px){.bs-actions{margin-left:0}}
+</style>
+</head>
+<body><div class="dash"><aside class="dash-sidebar" aria-label="Staff navigation"><div class="dash-sidebar-brand"><img src="../assets/icons/logo-official.svg" alt="" width="30" height="42"><span><span class="brand-word">J-ONE</span><br><span class="brand-sub">Staff Console</span></span></div><nav class="dash-sidebar-nav" data-dash-nav aria-label="Staff"></nav>
+<script>
+(function(){var raw=null;try{raw=window.sessionStorage.getItem("joneAuthSession");}catch(e){}if(!raw)return;var user={};try{var parsed=JSON.parse(raw);user=(parsed&&parsed.user)||{};}catch(e){}var host=document.querySelector("[data-dash-user]");if(!host)return;var name=(user.first_name&&user.last_name)?(user.first_name+" "+user.last_name):(user.name||user.email||"");var role=(user.role||"").replace(/_/g," ").replace(/\b\w/g,function(c){return c.toUpperCase();});host.innerHTML='<div style="display:flex;flex-direction:column;gap:2px;padding:.35rem 0"><strong style="font-size:.95rem"></strong><small class="text-muted"></small></div>';host.querySelector("strong").textContent=name;host.querySelector("small").textContent=role;})();
+</script><div class="dash-sidebar-footer"><div data-dash-user></div><button class="btn btn-sm btn-outline" data-logout style="width:100%;justify-content:center;color:#D6D5D3;border-color:rgba(255,255,255,.2);"><span data-icon="logOut" data-size="16"></span> Sign out</button></div></aside><div class="dash-main"><header class="dash-topbar"><div class="dash-topbar-left"><button class="btn-icon btn-outline dash-menu-toggle" aria-label="Open menu" data-icon="menu" data-size="22"></button><div class="dash-title" data-dash-title><h1>Bar Store</h1><p>Daily stock account: opening, new stock, sales, complimentary, damages and closing stock.</p></div></div><div class="dash-topbar-right"><div class="dash-topbar-actions" data-topbar-actions></div><button class="theme-toggle" type="button" aria-label="Toggle theme" aria-pressed="false"><span class="icon-moon" data-icon="moon" data-size="18"></span><span class="icon-sun" data-icon="sun" data-size="18"></span></button></div></header><main class="dash-content">
+
+<section class="bs-banner" aria-label="Stock account status">
+  <div id="bs-banner"><span class="bs-pill bs-pill-idle">Loading…</span></div>
+  <div class="bs-actions">
+    <button class="btn btn-outline btn-sm" id="bs-today" type="button">Refresh</button>
+    <button class="btn btn-outline btn-sm" id="bs-comp" type="button" hidden>Record Complimentary</button>
+    <button class="btn btn-outline btn-sm" id="bs-damage" type="button" hidden>Record Damage</button>
+    <button class="btn btn-sm" id="bs-close" type="button" hidden>Close Stock</button>
+    <button class="btn btn-sm" id="bs-open" type="button">Open Stock</button>
+  </div>
+</section>
+
+<div class="op-tabs" role="tablist" aria-label="Bar Store views">
+  <button class="btn btn-sm is-active" type="button" role="tab" aria-selected="true" data-bs-tab="stock">Stock bin card</button>
+  <button class="btn btn-sm btn-outline" type="button" role="tab" aria-selected="false" data-bs-tab="sessions">Stock accounts history</button>
+</div>
+
+<section data-bs-panel="stock" role="tabpanel">
+  <div class="bs-filters">
+    <div class="field" style="flex:1;min-width:220px">
+      <label class="field-label" for="bs-search">Search</label>
+      <input class="input" id="bs-search" type="search" placeholder="Item name or code…">
+    </div>
+    <button class="btn" id="bs-search-apply" type="button">Apply</button>
+    <p class="text-muted" style="margin:0 0 .4rem 1rem">The twelve headings of the paper stock card, exactly as written: Item Name · Opening Stocks · New Stocks · Total Stocks · Quantity Sold · Unit Price · Amount Sold That Day · Complementary · Damage · Closing Stock · History · Edit.</p>
+  </div>
+  <div id="bs-summary"></div>
+  <div class="bs-table-wrap">
+    <table class="bs-table" aria-label="Bar Store daily stock account">
+      <thead>
+        <tr>
+          <!-- The twelve headings of the paper card, exactly and in order. -->
+          <th class="bs-sticky">Item Name</th>
+          <th class="num">Opening Stocks</th>
+          <th class="num">New Stocks</th>
+          <th class="num">Total Stocks</th>
+          <th class="num">Quantity Sold</th>
+          <th class="num">Unit Price</th>
+          <th class="num">Amount Sold That Day</th>
+          <th class="num">Complementary</th>
+          <th class="num">Damage</th>
+          <th class="num">Closing Stock</th>
+          <th>History</th>
+          <th>Edit</th>
+        </tr>
+      </thead>
+      <tbody id="bs-rows">
+        <tr><td colspan="12"><p class="text-muted">Loading the stock account…</p></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section data-bs-panel="sessions" role="tabpanel" hidden>
+  <div class="bs-filters">
+    <div class="field"><label class="field-label" for="bs-date-from">From date</label>
+      <input class="input" id="bs-date-from" type="date"></div>
+    <div class="field"><label class="field-label" for="bs-date-to">To date</label>
+      <input class="input" id="bs-date-to" type="date"></div>
+    <div class="field"><label class="field-label" for="bs-status-filter">Status</label>
+      <select class="select" id="bs-status-filter">
+        <option value="">Open and closed</option>
+        <option value="open">Open only</option>
+        <option value="closed">Closed only</option>
+      </select></div>
+    <div class="field" style="flex:1;min-width:180px"><label class="field-label" for="bs-session-search">Search</label>
+      <input class="input" id="bs-session-search" type="search" placeholder="Reference, staff or notes…"></div>
+    <button class="btn" id="bs-sessions-apply" type="button">Apply filters</button>
+  </div>
+  <div class="bs-table-wrap">
+    <table class="bs-table" aria-label="Stock accounts history" style="min-width:900px">
+      <thead>
+        <tr>
+          <th>Date</th><th>Status</th><th>Opened by</th><th>Closed by</th><th>Notes</th><th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="bs-sessions-rows">
+        <tr><td colspan="6"><p class="text-muted">Loading stock accounts…</p></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+</main></div></div>
+<script src="../js/runtime-config.js?v=1.1.35"></script><script src="../js/config.js?v=1.1.35"></script><script src="../js/utils.js?v=1.1.35"></script><script src="../js/icons.js?v=1.1.35"></script><script src="../js/api.js?v=1.1.35"></script><script src="../js/theme.js?v=1.1.35"></script><script src="../js/ui.js?v=1.1.35"></script><script src="../js/auth.js?v=1.1.35"></script><script src="../js/navigation.js?v=1.1.35"></script><script src="../js/dashboard.js?v=1.1.35"></script><script src="../js/table-fit.js?v=1.1.35"></script><script src="../js/operations.js?v=1.1.35"></script>
+<script>
+/* Page gate — kept inline so the department page-access suite can audit it from
+   the shipped page source. Mirrors the bar_store.* capability grants: the bar
+   floor keeps the card (waiter/bartender), the store keeps custody
+   (storekeeper/inventory clerk), procurement views, management authorises. */
+JONE.ui.initChrome();var __barStoreAllowed=JONE.dashboard.boot(["admin","general_manager","storekeeper","procurement_officer","waiter"]);document.querySelector("[data-logout]")&&document.querySelector("[data-logout]").addEventListener("click",function(){window.Auth.logout();});
+</script>
+<script src="../js/bar-store.js?v=1.1.35"></script>
+</body>
+</html>

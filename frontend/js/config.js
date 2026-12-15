@@ -436,6 +436,12 @@
     inventoryOpeningStock:        "/api/admin/inventory/opening-stock/",
     inventoryReturns:             "/api/admin/inventory/returns/",
     inventoryTransfers:           "/api/admin/inventory/transfers/",
+    /* Bar Store daily stock account (bin card) — sessions are opened and
+       closed BY HAND; every figure derives from the stock ledger. */
+    barStoreStatus:               "/api/admin/inventory/bar-store/status/",
+    barStoreSessions:             "/api/admin/inventory/bar-store/sessions/",
+    barStoreItems:                "/api/admin/inventory/bar-store/items/",
+    barStoreApprovers:            "/api/admin/inventory/bar-store/approvers/",
     /* Batch 01: administrator stock-at-hand corrections. The POST is a
        per-balance action (`balances/<id>/adjust/`, via API.resourceAction);
        this is the read-only audit list of those corrections. */

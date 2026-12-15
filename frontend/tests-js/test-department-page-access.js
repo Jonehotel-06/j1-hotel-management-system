@@ -154,7 +154,9 @@ test("every dashboard page is graded by the access registry", () => {
      are now gated and registered. */
   /* 49 with the Reception Event Management screen (events.html), which ships
      with BOTH a JONE.dashboard.boot gate and a registry entry. */
-  assert.equal(PAGES.length, 51, "the dashboard has 51 pages (including Mini Mart, Events, and Rooms Inspection); a new page needs a gate AND a registry entry");
+  /* 52 with the Bar Store daily stock account (bar-store.html), which ships
+     with a JONE.dashboard.boot gate and a registry entry alongside Inventory. */
+  assert.equal(PAGES.length, 52, "the dashboard has 52 pages (including Mini Mart, Events, Rooms Inspection, and Bar Store); a new page needs a gate AND a registry entry");
 });
 
 test("report-review page requires its dedicated capability, not a generic role", () => {

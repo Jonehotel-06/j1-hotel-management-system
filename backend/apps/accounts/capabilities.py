@@ -83,6 +83,17 @@ CAPABILITY_DEFINITIONS = (
      "Create stock items, opening stock, receipts, issues, returns, transfers, replenishments, "
      "adjustments and stock counts."),
     ("inventory.adjust.approve", "Approve inventory adjustments", "Inventory", "Approve count variances before stock adjustments post."),
+    # Bar Store daily stock account (bin card). Split exactly like the
+    # inventory workspace above: reading the stock account, operating it
+    # (open/close session, record complimentary items and damages), and the
+    # management approval that authorises damage, reconciliation and
+    # correction records.
+    ("bar_store.view", "View Bar Store stock account", "Bar Store",
+     "View the Bar Store daily stock sessions, bin-card figures, stock history and session summaries."),
+    ("bar_store.operate", "Operate Bar Store stock account", "Bar Store",
+     "Open and close Bar Store stock sessions and record complimentary items, damages and stock corrections."),
+    ("bar_store.adjust.approve", "Approve Bar Store stock adjustments", "Bar Store",
+     "Authorise complimentary items, damages, physical-stock reconciliations and stock corrections."),
     ("procurement.manage", "Manage procurement", "Inventory", "Create and receive permitted procurement records."),
     ("procurement.approve", "Approve procurement", "Inventory", "Approve purchase orders requested by another user."),
     ("staff.profile.manage", "Manage staff operational profiles", "Staff operations", "Create and maintain non-sensitive staff operational profiles."),
@@ -128,6 +139,7 @@ ROLE_CAPABILITY_CODES = {
         "guest_request.manage", "guest_request.assign", "housekeeping.task.manage", "housekeeping.task.assign",
         "maintenance.work_order.manage", "maintenance.work_order.assign", "inventory.manage", "inventory.record",
         "inventory.adjust.approve",
+        "bar_store.view", "bar_store.operate", "bar_store.adjust.approve",
         "procurement.manage", "procurement.approve", "staff.profile.manage", "staff.view", "staff.manage",
         "shift.manage", "attendance.clock",
         "attendance.manage", "leave.request", "leave.approve", "payroll.view", "payroll.manage", "payroll.approve",
@@ -170,6 +182,7 @@ ROLE_CAPABILITY_CODES = {
     }),
     "INVENTORY_CLERK": frozenset({
         "inventory.manage", "inventory.record", "guest_amenity.allocate", "procurement.manage", "expense.request",
+        "bar_store.view", "bar_store.operate",
         "attendance.clock", "leave.request",
     }),
     "FRONT_DESK_SUPERVISOR": frozenset({
@@ -191,6 +204,7 @@ ROLE_CAPABILITY_CODES = {
         "kitchen.queue.view", "kitchen.ticket.manage", "guest_request.manage",
         "guest_request.assign", "housekeeping.task.manage", "housekeeping.task.assign", "maintenance.work_order.manage",
         "maintenance.work_order.assign", "inventory.manage", "inventory.record", "inventory.adjust.approve",
+        "bar_store.view", "bar_store.operate", "bar_store.adjust.approve",
         "procurement.manage",
         "procurement.approve", "staff.profile.manage", "staff.view", "staff.manage", "shift.manage",
         "attendance.clock", "attendance.manage",
@@ -212,6 +226,11 @@ ROLE_CAPABILITY_CODES = {
     "WAITER": frozenset({
         "restaurant.order.manage", "bar.order.manage", "payment.capture", "guest_request.manage",
         "attendance.clock", "leave.request", "pos.return.record",
+        # Bar staff run the Bar Store bin card: the daily stock account is
+        # opened, kept and closed at the bar. Complimentary items, damages and
+        # corrections still record a management approver
+        # (``bar_store.adjust.approve`` stays with management).
+        "bar_store.view", "bar_store.operate",
         # Transferred from the retired standalone Cashier & Bar roles. Sensitive
         # approvals, financial reports, payroll and administration are NOT
         # included; existing maker-checker and reconciliation rules remain.
@@ -221,11 +240,13 @@ ROLE_CAPABILITY_CODES = {
     "BAR_MANAGER": frozenset({
         "bar.order.manage", "bar.menu.manage", "payment.capture", "kitchen.queue.view", "attendance.clock",
         "pos.return.record", "pos.return.refund",
+        "bar_store.view", "bar_store.operate",
         "attendance.manage", "shift.manage", "leave.request",
     }),
     "BARTENDER": frozenset({
         "bar.order.manage", "payment.capture", "guest_request.manage", "attendance.clock", "leave.request",
         "pos.return.record",
+        "bar_store.view", "bar_store.operate",
     }),
     "KITCHEN_MANAGER": frozenset({
         "kitchen.queue.view", "kitchen.ticket.manage", "attendance.clock", "attendance.manage", "shift.manage",
@@ -286,13 +307,18 @@ ROLE_CAPABILITY_CODES = {
         "shift.manage", "attendance.clock", "attendance.manage", "leave.request",
         # Task 09: stock visibility only. Recording stock items, opening stock,
         # counts and adjustments belongs to the Store Keeper, Admin and General
-        # Manager — this role administers procurement and staff records.
+        # Manager — this role administers procurement and staff records. The
+        # Bar Store stock account is likewise visible, not operable.
         "inventory.manage", "expense.request",
+        "bar_store.view",
     }),
     # Task 09: the Store Keeper is the hotel's stock custodian, so they keep the
-    # full inventory workspace AND stock-recording authority.
+    # full inventory workspace AND stock-recording authority. The Bar Store
+    # daily stock account is part of that custody (open/close/record), while
+    # management approval stays with management.
     "STOREKEEPER": frozenset({
         "inventory.manage", "inventory.record", "guest_amenity.allocate", "procurement.manage", "expense.request",
+        "bar_store.view", "bar_store.operate",
         "attendance.clock", "leave.request",
     }),
     "PORTER": frozenset({"guest_request.manage", "attendance.clock", "leave.request"}),

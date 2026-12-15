@@ -1,5 +1,6 @@
 from django.urls import path
 from . import views
+from . import bar_store_views
 
 app_name = "inventory"
 
@@ -63,4 +64,14 @@ urlpatterns = [
     path("purchase-orders/<str:reference>/ordered/", views.PurchaseOrderOrderedView.as_view(), name="purchase-order-ordered"),
     path("purchase-orders/<str:reference>/pay/", views.PurchaseOrderPayView.as_view(), name="purchase-order-pay"),
     path("purchase-orders/<str:reference>/receipts/", views.GoodsReceiptCreateView.as_view(), name="goods-receipt-create"),
+    # --- Bar Store daily stock account (bin card) -------------------------
+    path("bar-store/status/", bar_store_views.BarStoreStatusView.as_view(), name="bar-store-status"),
+    path("bar-store/sessions/", bar_store_views.BarStoreSessionListCreateView.as_view(), name="bar-store-sessions"),
+    path("bar-store/sessions/<str:reference>/", bar_store_views.BarStoreSessionDetailView.as_view(), name="bar-store-session-detail"),
+    path("bar-store/sessions/<str:reference>/close/", bar_store_views.BarStoreSessionCloseView.as_view(), name="bar-store-session-close"),
+    path("bar-store/sessions/<str:reference>/complementary/", bar_store_views.BarStoreComplementaryListCreateView.as_view(), name="bar-store-session-complementary"),
+    path("bar-store/sessions/<str:reference>/damages/", bar_store_views.BarStoreDamageListCreateView.as_view(), name="bar-store-session-damages"),
+    path("bar-store/sessions/<str:reference>/corrections/", bar_store_views.BarStoreCorrectionView.as_view(), name="bar-store-session-corrections"),
+    path("bar-store/items/<int:item_id>/history/", bar_store_views.BarStoreItemHistoryView.as_view(), name="bar-store-item-history"),
+    path("bar-store/approvers/", bar_store_views.BarStoreApproverListView.as_view(), name="bar-store-approvers"),
 ]

@@ -1,0 +1,1111 @@
+"""Bar Store daily stock account (bin card) workflow.
+
+This module is the engine behind the Bar Store bin-card page. It follows the
+hotel's paper stock card exactly:
+
+    Opening Stocks + New Stocks = Total Stocks
+    Total Stocks − Quantity Sold − Complementary − Damage = Closing Stock
+
+with the closing balance becoming the next session's opening balance.
+
+EVERY quantity-affecting event posts through the authoritative, append-only
+``StockMovement`` ledger (``record_stock_movement``) exactly once — the rows
+created here are the human-readable evidence beside those movements. The
+bin-card figures are derived FROM the ledger inside each session's accounting
+window, so there is still one source of truth and no second stock system.
+
+Accounting window
+-----------------
+A session accounts for every stock movement at the Bar Store from
+``window_start`` (the previous session's close, or this session's open for the
+hotel's first account) up to its own ``closed_at``. Movements that happen
+between one close and the next open — a late POS synchronisation, a night
+transfer — land on the next page instead of silently vanishing between pages,
+and the opening balance still equals the previous closing balance exactly.
+
+Manual lifecycle
+----------------
+A session is opened by hand (``open_session``) and closed by hand
+(``close_session``). Nothing auto-closes at midnight, at shift end or when the
+application restarts, so a shift may span several days while each daily stock
+account is still opened and closed deliberately.
+
+Permissions
+-----------
+All entry points enforce server-side capabilities (``bar_store.view`` /
+``bar_store.operate`` / ``bar_store.adjust.approve``). Complimentary items,
+damages and corrections additionally record an authorised approver who holds
+``bar_store.adjust.approve``, and closed sessions are immutable to ordinary
+staff: corrections are posted to the open account as auditable ledger
+adjustments, never by rewriting frozen history.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
+from django.db import IntegrityError, transaction
+from django.db.models import Q, Sum
+from django.utils import timezone
+
+from apps.audit.services import log_action
+from apps.core.utils import hotel_today
+
+from ..models import (
+    BarStoreClosingLine, BarStoreComplementary, BarStoreDamage, BarStoreOpeningLine,
+    BarStoreReconciliation, BarStoreSession, StockBalance, StockItem, StockLocation,
+    StockMovement,
+)
+from .inventory_service import (
+    adjust_stock_balance, record_stock_movement, require_whole_count, unit_label,
+)
+from .stock_routing import service_area_store
+
+ZERO = Decimal("0.0000")
+QTY = Decimal("0.0001")
+MONEY = Decimal("0.01")
+
+BAR_VIEW_CAPABILITY = "bar_store.view"
+BAR_OPERATE_CAPABILITY = "bar_store.operate"
+BAR_APPROVE_CAPABILITY = "bar_store.adjust.approve"
+
+VIEW_REFUSAL = "You do not have permission to view the Bar Store stock account."
+OPERATE_REFUSAL = (
+    "You do not have permission to operate the Bar Store stock account. "
+    "Opening, closing and stock recording require the Bar Store operator permission."
+)
+APPROVE_REFUSAL = (
+    "This record needs an authorising approver with the Bar Store adjustment-approval "
+    "permission (General Manager, Manager or Administrator)."
+)
+
+#: Movement types that count as "New Stocks" on the bin card: goods that
+#: physically arrived in the Bar Store (issued from the Main Store or bought
+#: directly into it).
+NEW_STOCK_TYPES = (StockMovement.Type.TRANSFER_IN, StockMovement.Type.RECEIPT)
+#: Sales leave through POS consumption only. Reversals of a consumption
+#: hand-off are ledger ``ADJUSTMENT`` rows carrying this source-key prefix.
+POS_REVERSAL_KEY_PREFIX = "pos-consumption-reversal:"
+
+
+def _require_capability(actor, capability: str, refusal: str) -> None:
+    from rest_framework.exceptions import PermissionDenied
+
+    if actor is None or not getattr(actor, "is_authenticated", False):
+        raise PermissionDenied(refusal)
+    from apps.accounts.capabilities import has_capability
+
+    if not has_capability(actor, capability):
+        raise PermissionDenied(refusal)
+
+
+def assert_can_view_bar_store(actor) -> None:
+    _require_capability(actor, BAR_VIEW_CAPABILITY, VIEW_REFUSAL)
+
+
+def assert_can_operate_bar_store(actor) -> None:
+    _require_capability(actor, BAR_OPERATE_CAPABILITY, OPERATE_REFUSAL)
+
+
+def assert_can_approve_bar_store(actor) -> bool:
+    """True when the actor may authorise adjustments; never raises."""
+    from apps.accounts.capabilities import has_capability
+
+    return bool(actor is not None and getattr(actor, "is_authenticated", False)
+                and has_capability(actor, BAR_APPROVE_CAPABILITY))
+
+
+def _approver_or_refuse(actor, approved_by):
+    """Resolve the authorising approver for a sensitive stock record.
+
+    A staff member who records complimentary stock, damage or a correction
+    must name the staff member who authorised it. The approver must hold
+    ``bar_store.adjust.approve``; an actor who holds it themselves may be
+    their own approver (management recording their own decision).
+    """
+    from rest_framework.exceptions import PermissionDenied, ValidationError
+
+    if approved_by is not None and not getattr(approved_by, "is_active", False):
+        raise ValidationError({"approved_by_id": "That staff account is inactive."})
+    if approved_by is not None:
+        if approved_by.pk == getattr(actor, "pk", None):
+            if assert_can_approve_bar_store(actor):
+                return approved_by
+            raise ValidationError({
+                "approved_by_id": (
+                    "You cannot approve your own record. Name the manager or "
+                    "administrator who authorised it."
+                )
+            })
+        if assert_can_approve_bar_store(approved_by):
+            return approved_by
+        raise PermissionDenied(APPROVE_REFUSAL)
+    if assert_can_approve_bar_store(actor):
+        return actor
+    raise ValidationError({
+        "approved_by_id": (
+            "Record who authorised this (a manager or administrator with the "
+            "Bar Store adjustment-approval permission)."
+        )
+    })
+
+
+def _quantity(value, *, field="quantity", positive=False):
+    from rest_framework.exceptions import ValidationError
+
+    try:
+        quantity = Decimal(str(value)).quantize(QTY, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValidationError({field: "Enter a valid quantity (up to four decimal places)."}) from exc
+    if positive and quantity <= ZERO:
+        raise ValidationError({field: "The quantity must be greater than zero."})
+    if not positive and quantity < ZERO:
+        raise ValidationError({field: "The quantity cannot be negative."})
+    return quantity
+
+
+def _money(value, *, field="amount"):
+    from rest_framework.exceptions import ValidationError
+
+    try:
+        return Decimal(str(value)).quantize(MONEY, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValidationError({field: "Enter a valid money amount."}) from exc
+
+
+def _reason(value, *, field="reason", minimum=5):
+    from rest_framework.exceptions import ValidationError
+
+    text = str(value or "").strip()
+    if len(text) < minimum:
+        raise ValidationError({field: f"Give a reason (at least {minimum} characters)."})
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Location resolution — never creates, renames or reclassifies a location.
+# ---------------------------------------------------------------------------
+
+def bar_store_location() -> StockLocation:
+    """The Bar Store inventory location, or an actionable refusal.
+
+    Resolution order (read-only): an explicitly classified ``BAR`` location,
+    then the service-area resolver (settings override / legacy name aliases
+    such as "Bar Store", "Drinks Store"). A hotel without one is told exactly
+    what to do — nothing is invented.
+    """
+    from rest_framework.exceptions import ValidationError
+
+    explicit = (
+        StockLocation.objects.filter(
+            operational_role=StockLocation.OperationalRole.BAR, is_active=True
+        ).order_by("pk").first()
+    )
+    if explicit is not None:
+        return explicit
+    via_area = service_area_store("BAR")
+    if via_area is not None:
+        return via_area
+    raise ValidationError({
+        "location": (
+            "No active Bar Store stock location is configured. Create a stock "
+            "location (for example 'Bar Store') and classify its operational "
+            "role as Bar Store in the Inventory catalog."
+        )
+    })
+
+
+# ---------------------------------------------------------------------------
+# Session lifecycle
+# ---------------------------------------------------------------------------
+
+def _session_reference() -> str:
+    from ..models import _bar_reference
+
+    return _bar_reference("BSS")
+
+
+@transaction.atomic
+def open_session(*, actor, session_date=None, notes="", request=None) -> tuple[BarStoreSession, bool]:
+    """Open the Bar Store stock account for one stock day.
+
+    * refuses when a session is already open (no overlapping accounts);
+    * refuses a second session for the same stock day;
+    * inherits the previous session's FINAL closing balance (never the
+      previous opening, never a zero reset);
+    * for the hotel's first session, freezes the verified starting stock
+      actually held at the Bar Store;
+    * is concurrency-safe: the location row is locked and a database unique
+      constraint backstops two simultaneous "open" clicks.
+    """
+    from rest_framework.exceptions import ValidationError
+
+    assert_can_operate_bar_store(actor)
+    location = bar_store_location()
+    # Serialise open/close decisions for this store at the row level.
+    StockLocation.objects.select_for_update().get(pk=location.pk)
+    now = timezone.now()
+    day = session_date or hotel_today()
+    existing_open = (
+        BarStoreSession.objects.select_for_update()
+        .filter(location=location, status=BarStoreSession.Status.OPEN)
+        .first()
+    )
+    if existing_open is not None:
+        raise ValidationError({
+            "session": (
+                f"The Bar Store stock account for {existing_open.session_date:%d %B %Y} "
+                f"({existing_open.reference}) is still OPEN, opened by "
+                f"{_display_name(existing_open.opened_by)} at {existing_open.opened_at:%H:%M}. "
+                "Close that account before opening a new one."
+            )
+        })
+    if BarStoreSession.objects.filter(location=location, session_date=day).exists():
+        raise ValidationError({
+            "session_date": (
+                f"A stock account already exists for {day:%d %B %Y}. Closed accounts "
+                "stay on record permanently and cannot be re-opened."
+            )
+        })
+    previous = (
+        BarStoreSession.objects.filter(location=location)
+        .exclude(status=BarStoreSession.Status.OPEN)
+        .order_by("-session_date", "-pk")
+        .first()
+    )
+    window_start = previous.closed_at if (previous and previous.closed_at) else now
+    try:
+        session = BarStoreSession.objects.create(
+            reference=_session_reference(), location=location, session_date=day,
+            status=BarStoreSession.Status.OPEN, window_start=window_start,
+            opened_at=now, opened_by=actor, notes=str(notes or "")[:500],
+            open_guard=location.pk,
+        )
+    except IntegrityError as exc:
+        raise ValidationError({
+            "session": "Another staff member just opened the Bar Store stock account. Refresh the page."
+        }) from exc
+
+    # Freeze the opening balances exactly as an inherited hand-over.
+    if previous is not None:
+        prior_lines = {
+            row.item_id: row for row in previous.closing_lines.select_related("item")
+        }
+        for row in prior_lines.values():
+            BarStoreOpeningLine.objects.create(
+                session=session, item=row.item,
+                item_name=row.item_name, item_sku=row.item_sku, base_unit=row.base_unit,
+                opening_quantity=row.closing_quantity,
+                source="PREVIOUS_CLOSING", source_reference=previous.reference,
+                created_at=now,
+            )
+    else:
+        balances = (
+            StockBalance.objects.filter(location=location, quantity_on_hand__gt=ZERO)
+            .select_related("item")
+            .order_by("item__name", "pk")
+        )
+        for balance in balances:
+            BarStoreOpeningLine.objects.create(
+                session=session, item=balance.item,
+                item_name=balance.item.name, item_sku=balance.item.sku,
+                base_unit=balance.item.base_unit,
+                opening_quantity=Decimal(balance.quantity_on_hand).quantize(QTY),
+                source="OPENING_STOCK", source_reference="Verified starting stock",
+                created_at=now,
+            )
+    log_action(
+        actor=actor, action="bar_store.session.opened", instance=session, request=request,
+        summary=f"Opened Bar Store stock account {session.reference} for {day:%d %B %Y}",
+        changes={"session_date": str(day), "location": location.code},
+    )
+    return session, True
+
+
+@transaction.atomic
+def close_session(
+    *, session, actor, physical_counts=None, closing_notes="", approved_by=None, request=None,
+) -> BarStoreSession:
+    """Finalise the stock account — only ever by an explicit manual action.
+
+    1. recomputes the bin card from the ledger;
+    2. when physical counts were entered, records each difference as an
+       authorised reconciliation (never silently forcing the balance);
+    3. freezes the closing lines (the next session's opening balance and the
+       permanent history);
+    4. stamps who closed the account and when.
+
+    The account is NOT closed by the date changing, by a shift ending or by
+    the application restarting — only by this call.
+    """
+    from rest_framework.exceptions import PermissionDenied, ValidationError
+
+    assert_can_operate_bar_store(actor)
+    session = BarStoreSession.objects.select_for_update().select_related("location").get(pk=session.pk)
+    if session.status == BarStoreSession.Status.CLOSED:
+        raise ValidationError({
+            "session": (
+                f"This stock account was already closed on "
+                f"{session.closed_at:%d %B %Y at %H:%M} by {_display_name(session.closed_by)}."
+            )
+        })
+    now = timezone.now()
+    rows = session_rows(session=session)
+    counts = {}
+    for raw in (physical_counts or ()):
+        try:
+            item_id = int(raw.get("item_id"))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise ValidationError({"physical_counts": "Each physical count needs a valid item."}) from exc
+        counts[item_id] = raw
+
+    reconciliations = []
+    created_reconciliations = []
+    count_results = {}
+    needs_approval = False
+    for row in rows:
+        entry = counts.get(row["item_id"])
+        if entry is None:
+            continue
+        physical = _quantity(entry.get("physical_quantity"), field="physical_quantity")
+        expected = row["closing"]
+        difference = (physical - expected).quantize(QTY)
+        count_results[row["item_id"]] = {"physical": physical, "discrepancy": difference}
+        if difference == ZERO:
+            continue
+        needs_approval = True
+        reconciliations.append((row, physical, expected, difference, entry))
+
+    approver = None
+    if needs_approval:
+        approver = _approver_or_refuse(actor, approved_by)
+    elif approved_by is not None:
+        approver = _approver_or_refuse(actor, approved_by)
+
+    for row, physical, expected, difference, entry in reconciliations:
+        reason = _reason(entry.get("reason"), field="physical_counts")
+        category = str(entry.get("category") or BarStoreReconciliation.Category.SHRINKAGE).upper()
+        if category not in BarStoreReconciliation.Category.values:
+            raise ValidationError({"physical_counts": "Choose a valid reconciliation category."})
+        item = StockItem.objects.get(pk=row["item_id"])
+        # The controlled adjustment path: an immutable ADJUSTMENT movement
+        # plus StockBalanceAdjustment evidence — history is never rewritten.
+        adjustment, _created = adjust_stock_balance(
+            balance=StockBalance.objects.get(item=item, location=session.location),
+            new_quantity=physical,
+            reason=f"Bar Store reconciliation {session.reference}: {reason}",
+            actor=actor,
+            notes=f"[{session.reference}] physical count reconciliation ({category})",
+        )
+        created_reconciliations.append(BarStoreReconciliation.objects.create(
+            reference=_reconciliation_reference(), session=session, item=item,
+            item_name=row["item_name"], item_sku=row["item_sku"], base_unit=row["base_unit"],
+            expected_quantity=expected, physical_quantity=physical,
+            difference=difference, category=category, reason=reason,
+            occurred_at=now, approved_by=approver,
+            approver_name=_display_name(approver) or "",
+            actor=actor, movement=adjustment.movement,
+        ))
+
+    # Freeze the closing lines AFTER reconciliation adjustments posted, so the
+    # frozen closing quantity equals the physical, ledger-consistent balance.
+    frozen_rows = session_rows(session=session, count_results=count_results)
+    for row in frozen_rows:
+        BarStoreClosingLine.objects.create(
+            session=session, item_id=row["item_id"],
+            item_name=row["item_name"], item_sku=row["item_sku"], base_unit=row["base_unit"],
+            unit_price=row["unit_price"], opening_quantity=row["opening"],
+            new_stock=row["new_stock"], quantity_sold=row["quantity_sold"],
+            sales_amount=row["sales_amount"], complementary=row["complementary"],
+            damage=row["damage"], adjustments_net=row["adjustments_net"],
+            closing_quantity=row["closing"], physical_count=row.get("physical_count"),
+            discrepancy=row.get("discrepancy"), created_at=now,
+        )
+
+    session.status = BarStoreSession.Status.CLOSED
+    session.closed_at = now
+    session.closed_by = actor
+    session.closing_notes = str(closing_notes or "")[:500]
+    session.open_guard = None
+    session.closing_evidence = _json_safe({
+        "summary": session_summary(session=session, rows=frozen_rows),
+        "reconciliations": [r.reference for r in created_reconciliations],
+        "approved_by": _display_name(approver) or "",
+        "closed_by": _display_name(actor) or "",
+    })
+    session.save(update_fields=[
+        "status", "closed_at", "closed_by", "closing_notes", "open_guard",
+        "closing_evidence", "updated_at",
+    ])
+    log_action(
+        actor=actor, action="bar_store.session.closed", instance=session, request=request,
+        summary=(
+            f"Closed Bar Store stock account {session.reference} for "
+            f"{session.session_date:%d %B %Y}"
+        ),
+        changes={
+            "reconciliation_count": len(reconciliations),
+            "approved_by": _display_name(approver) or "",
+        },
+    )
+    return session
+
+
+# ---------------------------------------------------------------------------
+# Complimentary items and damage
+# ---------------------------------------------------------------------------
+
+def _complementary_reference() -> str:
+    from ..models import _bar_reference
+
+    return _bar_reference("BSC")
+
+
+def _damage_reference() -> str:
+    from ..models import _bar_reference
+
+    return _bar_reference("BSD")
+
+
+def _reconciliation_reference() -> str:
+    from ..models import _bar_reference
+
+    return _bar_reference("BSR")
+
+
+@transaction.atomic
+def record_complementary(
+    *, session, item, quantity, recipient, reason, actor,
+    approved_by=None, notes="", idempotency_key="", request=None,
+) -> tuple[BarStoreComplementary, bool]:
+    """Record stock given out without customer payment (CEO/management/comp).
+
+    Stock leaves the Bar Store exactly once (an immutable ``ISSUE`` movement),
+    the evidence row names the item, quantity, time, approving staff member,
+    recipient account and reason — and it is NEVER counted as a paid sale.
+    """
+    from rest_framework.exceptions import ValidationError
+
+    assert_can_operate_bar_store(actor)
+    approver = _approver_or_refuse(actor, approved_by)
+    session = BarStoreSession.objects.select_for_update().select_related("location").get(pk=session.pk)
+    _assert_session_open(session, action="record complimentary items")
+    item = StockItem.objects.select_for_update().get(pk=item.pk)
+    require_whole_count(quantity, unit=item.base_unit)
+    quantity = _quantity(quantity, positive=True)
+    recipient = str(recipient or "").strip()
+    if not recipient:
+        raise ValidationError({"recipient": "Record who the stock was given to (CEO, Management, a department…)."})
+    reason = _reason(reason)
+    key = str(idempotency_key or "").strip()
+    source_key = f"bar-comp:{session.reference}:{item.pk}:{key}" if key else ""
+
+    movement, created = record_stock_movement(
+        item=item, location=session.location,
+        movement_type=StockMovement.Type.ISSUE, quantity_delta=-quantity,
+        source_key=source_key or f"bar-comp:{session.reference}:{item.pk}:{timezone.now():%Y%m%d%H%M%S%f}",
+        actor=actor, source_reference=session.reference,
+        notes=f"Complimentary — {recipient}: {reason}"[:500],
+        department="", recipient=recipient[:120],
+        metadata={
+            "bar_workflow": "COMPLEMENTARY", "bar_session": session.reference,
+            "recipient": recipient, "reason": reason,
+            "approved_by": _display_name(approver) or "",
+        },
+    )
+    if not created:
+        existing = BarStoreComplementary.objects.filter(movement=movement).first()
+        if existing is not None:
+            return existing, False
+        raise ValidationError({"idempotency_key": "This key was already used for a different record."})
+    record = BarStoreComplementary.objects.create(
+        reference=_complementary_reference(), session=session, item=item,
+        item_name=item.name, item_sku=item.sku, base_unit=item.base_unit,
+        quantity=quantity, occurred_at=movement.occurred_at,
+        recipient=recipient[:120], reason=reason[:500],
+        approved_by=approver, approver_name=_display_name(approver) or "",
+        actor=actor, movement=movement, notes=str(notes or "")[:500],
+    )
+    log_action(
+        actor=actor, action="bar_store.complementary.recorded", instance=record, request=request,
+        summary=f"{quantity} {unit_label(item.base_unit)} {item.name} given to {recipient}",
+        changes={"quantity": str(quantity), "recipient": recipient, "reason": reason},
+    )
+    return record, True
+
+
+@transaction.atomic
+def record_damage(
+    *, session, item, quantity, reason, actor, category="BROKEN",
+    responsible_staff="", approved_by=None, notes="", idempotency_key="", request=None,
+) -> tuple[BarStoreDamage, bool]:
+    """Record approved broken/spoiled/lost stock.
+
+    Stock is deducted exactly once (an immutable ``WRITE_OFF`` movement).
+    Damaged items are never sales and never inflate revenue.
+    """
+    from rest_framework.exceptions import ValidationError
+
+    assert_can_operate_bar_store(actor)
+    approver = _approver_or_refuse(actor, approved_by)
+    session = BarStoreSession.objects.select_for_update().select_related("location").get(pk=session.pk)
+    _assert_session_open(session, action="record damages")
+    item = StockItem.objects.select_for_update().get(pk=item.pk)
+    require_whole_count(quantity, unit=item.base_unit)
+    quantity = _quantity(quantity, positive=True)
+    category = str(category or "BROKEN").upper()
+    if category not in BarStoreDamage.Category.values:
+        raise ValidationError({"category": "Choose a valid damage category."})
+    reason = _reason(reason)
+    key = str(idempotency_key or "").strip()
+    source_key = f"bar-damage:{session.reference}:{item.pk}:{key}" if key else ""
+
+    movement, created = record_stock_movement(
+        item=item, location=session.location,
+        movement_type=StockMovement.Type.WRITE_OFF, quantity_delta=-quantity,
+        source_key=source_key or f"bar-damage:{session.reference}:{item.pk}:{timezone.now():%Y%m%d%H%M%S%f}",
+        actor=actor, source_reference=session.reference,
+        notes=f"Damage ({category}): {reason}"[:500],
+        metadata={
+            "bar_workflow": "DAMAGE", "bar_session": session.reference,
+            "category": category, "reason": reason,
+            "responsible_staff": responsible_staff,
+            "approved_by": _display_name(approver) or "",
+        },
+    )
+    if not created:
+        existing = BarStoreDamage.objects.filter(movement=movement).first()
+        if existing is not None:
+            return existing, False
+        raise ValidationError({"idempotency_key": "This key was already used for a different record."})
+    record = BarStoreDamage.objects.create(
+        reference=_damage_reference(), session=session, item=item,
+        item_name=item.name, item_sku=item.sku, base_unit=item.base_unit,
+        quantity=quantity, category=category, occurred_at=movement.occurred_at,
+        reason=reason[:500], responsible_staff=str(responsible_staff or "")[:120],
+        approved_by=approver, approver_name=_display_name(approver) or "",
+        actor=actor, movement=movement, notes=str(notes or "")[:500],
+    )
+    log_action(
+        actor=actor, action="bar_store.damage.recorded", instance=record, request=request,
+        summary=f"{quantity} {unit_label(item.base_unit)} {item.name} written off ({category})",
+        changes={"quantity": str(quantity), "category": category, "reason": reason},
+    )
+    return record, True
+
+
+@transaction.atomic
+def record_correction(
+    *, session, item, new_quantity, reason, actor,
+    approved_by=None, notes="", idempotency_key="", request=None,
+):
+    """The Edit column: one authorised, auditable correction of stock at hand.
+
+    Posts through the existing controlled adjustment mechanism (immutable
+    ``ADJUSTMENT`` movement + ``StockBalanceAdjustment`` evidence with the
+    previous and corrected quantities, the reason, the user and the time).
+    The original POS sale is NEVER edited and frozen history NEVER changes.
+    """
+    from rest_framework.exceptions import ValidationError
+
+    assert_can_operate_bar_store(actor)
+    approver = _approver_or_refuse(actor, approved_by)
+    session = BarStoreSession.objects.select_for_update().select_related("location").get(pk=session.pk)
+    _assert_session_open(session, action="correct stock records")
+    item = StockItem.objects.select_for_update().get(pk=item.pk)
+    reason = _reason(reason)
+    balance = StockBalance.objects.filter(item=item, location=session.location).first()
+    if balance is None:
+        raise ValidationError({"item_id": "This item has no Bar Store stock record to correct."})
+    adjustment, created = adjust_stock_balance(
+        balance=balance, new_quantity=new_quantity, reason=reason, actor=actor,
+        notes=f"[{session.reference}] authorised correction; approver {_display_name(approver) or 'n/a'}"
+              f"{'; ' + notes if notes else ''}",
+        idempotency_key=idempotency_key,
+    )
+    log_action(
+        actor=actor, action="bar_store.correction.recorded", instance=adjustment, request=request,
+        summary=(
+            f"Bar Store correction {item.name}: {adjustment.previous_quantity} → "
+            f"{adjustment.new_quantity} ({reason})"
+        ),
+        changes={
+            "previous_quantity": str(adjustment.previous_quantity),
+            "new_quantity": str(adjustment.new_quantity),
+            "reason": reason,
+            "approved_by": _display_name(approver) or "",
+            "session": session.reference,
+        },
+    )
+    return adjustment, created
+
+
+def _assert_session_open(session, *, action):
+    from rest_framework.exceptions import ValidationError
+
+    if session.status != BarStoreSession.Status.OPEN:
+        raise ValidationError({
+            "session": (
+                f"The stock account for {session.session_date:%d %B %Y} is CLOSED and cannot "
+                f"be changed. You can {action} only while the day's account is open."
+            )
+        })
+
+
+def _display_name(user) -> str:
+    if user is None:
+        return ""
+    for attr in ("get_full_name",):
+        try:
+            value = getattr(user, attr)()
+            if value:
+                return value
+        except Exception:
+            pass
+    return str(getattr(user, "email", "") or getattr(user, "username", "") or "")
+
+
+def _json_safe(value):
+    """Make evidence payloads safe for the JSONField (Decimals as strings)."""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value
+
+
+# ---------------------------------------------------------------------------
+# Bin-card computation — everything derived from the immutable ledger
+# ---------------------------------------------------------------------------
+
+def _window_bounds(session):
+    """``[window_start, closed_at)`` — closed-at is exclusive."""
+    end = session.closed_at or timezone.now()
+    return session.window_start, end
+
+
+def _session_movement_rows(session):
+    start, end = _window_bounds(session)
+    return (
+        StockMovement.objects.filter(
+            location=session.location, occurred_at__gte=start, occurred_at__lt=end,
+        )
+        .select_related("item")
+        .order_by("occurred_at", "pk")
+    )
+
+
+def _unit_price_for(item: StockItem):
+    """The applicable selling price per base unit from existing configuration.
+
+    1. the explicit ``StockItem.unit_selling_price`` when configured;
+    2. otherwise the linked POS menu price divided by the direct-sale
+       quantity per menu unit (a crate of 24 priced per bottle).
+    Never hard-coded here.
+    """
+    if item.unit_selling_price is not None:
+        return Decimal(item.unit_selling_price).quantize(MONEY)
+    menu = getattr(item, "direct_sale_menu_item", None)
+    per_unit = Decimal(item.direct_sale_quantity or 0)
+    if menu is not None and per_unit > ZERO:
+        try:
+            return (Decimal(menu.base_price) / per_unit).quantize(MONEY, rounding=ROUND_HALF_UP)
+        except (InvalidOperation, ZeroDivisionError):
+            return None
+    return None
+
+
+def _sales_amount_for(session, item: StockItem, consumption_movements):
+    """Actual revenue from the individual POS transaction lines.
+
+    Falls back to quantity × applicable unit price when the transaction lines
+    cannot be recovered (never a fabricated price). Revenue is sales revenue,
+    not profit; complimentary stock and damages never touch it.
+    """
+    if not consumption_movements:
+        return Decimal("0.00")
+    order_refs = []
+    qty = Decimal(ZERO)
+    for movement in consumption_movements:
+        meta = movement.metadata or {}
+        ref = str(meta.get("pos_order") or movement.source_reference or "").strip()
+        if ref:
+            order_refs.append(ref)
+        qty += -Decimal(movement.quantity_delta)
+    if not order_refs:
+        price = _unit_price_for(item)
+        return ((qty * price).quantize(MONEY, rounding=ROUND_HALF_UP)) if price is not None else Decimal("0.00")
+    from apps.pos.models import PosOrder
+
+    menu_id = item.direct_sale_menu_item_id
+    amount = Decimal("0.00")
+    matched = False
+    orders = PosOrder.objects.filter(reference__in=sorted(set(order_refs))).prefetch_related("lines")
+    for order in orders:
+        for line in order.lines.all():
+            if menu_id is not None and line.menu_item_id == menu_id:
+                amount += Decimal(line.line_total)
+                matched = True
+    if matched:
+        return amount.quantize(MONEY, rounding=ROUND_HALF_UP)
+    price = _unit_price_for(item)
+    return ((qty * price).quantize(MONEY, rounding=ROUND_HALF_UP)) if price is not None else Decimal("0.00")
+
+
+def session_rows(*, session, search: str = "", count_results=None):
+    """The bin-card rows: one dict per item, every figure from the ledger.
+
+    Columns follow the page exactly: opening, new stock, total, quantity sold,
+    unit price, amount sold that day, complementary, damage, closing.
+    ``adjustments_net`` carries every other legitimate movement in the window
+    (POS unopened-item returns, approved corrections, cross-window sale
+    reversals) so the closing figure always equals the real ledger balance —
+    disclosed in History and the summary, never silently folded away.
+
+    ``count_results`` (item_id → {"physical": …, "discrepancy": …}) attaches
+    the close-time physical count evidence while the session is being
+    finalised; once closed, the frozen closing lines are read back instead.
+    """
+    openings = {
+        row.item_id: row for row in session.opening_lines.select_related("item")
+    }
+    comp_movements = {
+        row.movement_id: row for row in BarStoreComplementary.objects.filter(session=session)
+    }
+    damage_movements = {
+        row.movement_id: row for row in BarStoreDamage.objects.filter(session=session)
+    }
+    physical_counts = dict(count_results or {})
+    if not physical_counts and session.status == BarStoreSession.Status.CLOSED:
+        physical_counts = {
+            row.item_id: {"physical": row.physical_count, "discrepancy": row.discrepancy}
+            for row in BarStoreClosingLine.objects.filter(session=session)
+            if row.physical_count is not None
+        }
+    buckets: dict[int, dict] = {}
+
+    def bucket(item):
+        row = buckets.get(item.pk)
+        if row is None:
+            opening = openings.get(item.pk)
+            row = {
+                "item_id": item.pk,
+                "item_name": (opening.item_name if opening else item.name),
+                "item_sku": (opening.item_sku if opening else item.sku),
+                "base_unit": (opening.base_unit if opening else item.base_unit) or item.base_unit,
+                "opening": (opening.opening_quantity if opening else ZERO),
+                "opening_source": (opening.source if opening else "MID_SESSION"),
+                "opening_source_reference": (opening.source_reference if opening else ""),
+                "new_stock": ZERO,
+                "quantity_sold": ZERO,
+                "sales_amount": Decimal("0.00"),
+                "complementary": ZERO,
+                "damage": ZERO,
+                "adjustments_net": ZERO,
+                "sold_reversed": ZERO,
+                "returns_net": ZERO,
+                "_consumption": [],
+            }
+            buckets[item.pk] = row
+        return row
+
+    for item_id, opening in openings.items():
+        bucket(opening.item)
+
+    movements = list(_session_movement_rows(session))
+    for movement in movements:
+        row = bucket(movement.item)
+        delta = Decimal(movement.quantity_delta).quantize(QTY)
+        if movement.id in comp_movements:
+            row["complementary"] += -delta
+        elif movement.id in damage_movements:
+            row["damage"] += -delta
+        elif movement.type == StockMovement.Type.POS_CONSUMPTION:
+            sold_here = -delta
+            row["quantity_sold"] += sold_here
+            if sold_here < ZERO:
+                row["sold_reversed"] += -sold_here
+            if sold_here > ZERO:
+                row["_consumption"].append(movement)
+        elif movement.type in NEW_STOCK_TYPES and delta > ZERO:
+            row["new_stock"] += delta
+        elif (movement.type == StockMovement.Type.ADJUSTMENT
+              and str(movement.source_key or "").startswith(POS_REVERSAL_KEY_PREFIX)
+              and delta > ZERO):
+            # A reversed POS consumption: the sale it cancels must not stay
+            # counted as sold in the same session's page. Beyond the sold
+            # quantity of this window it becomes a disclosed adjustment (the
+            # original sale happened on an earlier, now-frozen page).
+            reduction = min(row["quantity_sold"], delta)
+            row["quantity_sold"] -= reduction
+            row["sold_reversed"] += reduction
+            row["adjustments_net"] += (delta - reduction)
+        else:
+            # Every other legitimate ledger movement (POS_RETURN of unopened
+            # items, approved ADJUSTMENTs, write-offs recorded outside the
+            # damage workflow, transfers out, …) is disclosed here.
+            row["adjustments_net"] += delta
+            if movement.type == StockMovement.Type.POS_RETURN and delta > ZERO:
+                row["returns_net"] += delta
+
+    rows = []
+    search_text = str(search or "").strip().lower()
+    for row in buckets.values():
+        row["total"] = row["opening"] + row["new_stock"]
+        row["closing"] = (
+            row["total"] - row["quantity_sold"] - row["complementary"] - row["damage"]
+            + row["adjustments_net"]
+        )
+        item = StockItem.objects.filter(pk=row["item_id"]).select_related("direct_sale_menu_item").first()
+        row["unit_price"] = _unit_price_for(item) if item is not None else None
+        row["sales_amount"] = _sales_amount_for(session, item, row.pop("_consumption"))
+        closing = physical_counts.get(row["item_id"])
+        if closing is not None and closing.get("physical") is not None:
+            row["physical_count"] = closing["physical"]
+            row["discrepancy"] = closing.get("discrepancy")
+        if search_text and search_text not in row["item_name"].lower() and search_text not in row["item_sku"].lower():
+            continue
+        rows.append(row)
+    rows.sort(key=lambda r: (r["item_name"].lower(), r["item_id"]))
+    return rows
+
+
+def session_summary(*, session, rows=None):
+    """Session totals. Quantity totals are grouped per unit — never mixed."""
+    rows = rows if rows is not None else session_rows(session=session)
+    per_unit: dict[str, dict] = {}
+    revenue = Decimal("0.00")
+    for row in rows:
+        unit = unit_label(row["base_unit"])
+        totals = per_unit.setdefault(unit, {
+            "unit": unit,
+            "opening": ZERO, "new_stock": ZERO, "total": ZERO,
+            "quantity_sold": ZERO, "complementary": ZERO, "damage": ZERO,
+            "adjustments_net": ZERO, "closing": ZERO,
+        })
+        totals["opening"] += row["opening"]
+        totals["new_stock"] += row["new_stock"]
+        totals["total"] += row["total"]
+        totals["quantity_sold"] += row["quantity_sold"]
+        totals["complementary"] += row["complementary"]
+        totals["damage"] += row["damage"]
+        totals["adjustments_net"] += row["adjustments_net"]
+        totals["closing"] += row["closing"]
+        revenue += Decimal(row["sales_amount"] or 0)
+    for totals in per_unit.values():
+        for key, value in list(totals.items()):
+            if key != "unit":
+                totals[key] = value.quantize(QTY)
+    reconciliations = BarStoreReconciliation.objects.filter(session=session)
+    complementary = BarStoreComplementary.objects.filter(session=session)
+    damages = BarStoreDamage.objects.filter(session=session)
+    discrepancy_net = sum(
+        (Decimal(r.difference) for r in reconciliations), ZERO
+    ).quantize(QTY)
+    return {
+        "item_count": len(rows),
+        "per_unit": sorted(per_unit.values(), key=lambda t: t["unit"]),
+        "sales_revenue": revenue.quantize(MONEY),
+        "complementary_records": complementary.count(),
+        "damage_records": damages.count(),
+        "reconciliation_count": reconciliations.count(),
+        "reconciliation_discrepancy_net": discrepancy_net,
+        "reconciliation_detail": [
+            {
+                "reference": r.reference, "item_name": r.item_name,
+                "expected": r.expected_quantity, "physical": r.physical_quantity,
+                "difference": r.difference, "category": r.category,
+                "reason": r.reason, "approved_by": r.approver_name,
+            }
+            for r in reconciliations.order_by("pk")
+        ],
+    }
+
+
+def session_payload(*, session, search=""):
+    """Everything the bin-card page needs in one response."""
+    rows = session_rows(session=session, search=search)
+    return {
+        "session": session,
+        "rows": rows,
+        "summary": session_summary(session=session, rows=rows),
+    }
+
+
+# ---------------------------------------------------------------------------
+# History — per item, across sessions, with the movement ledger
+# ---------------------------------------------------------------------------
+
+def item_history(*, item, location, session=None, date_from=None, date_to=None):
+    """The complete stock history of one item on the Bar Store page.
+
+    Two views, both immutable:
+    * the frozen per-session bin-card lines (opening → closing, with staff and
+      session references);
+    * the chronological movement ledger with transaction references.
+    """
+    line_q = Q(session__location=location)
+    if session is not None:
+        line_q &= Q(session=session)
+    if date_from is not None:
+        line_q &= Q(session__session_date__gte=date_from)
+    if date_to is not None:
+        line_q &= Q(session__session_date__lte=date_to)
+
+    opening_by_session = {
+        row.session_id: row
+        for row in BarStoreOpeningLine.objects.filter(line_q, item=item)
+    }
+    session_lines = []
+    closings = BarStoreClosingLine.objects.filter(line_q, item=item).select_related(
+        "session", "session__opened_by", "session__closed_by",
+    )
+    for closing in closings:
+        opening = opening_by_session.get(closing.session_id)
+        session_lines.append({
+            "session_reference": closing.session.reference,
+            "session_date": closing.session.session_date,
+            "status": closing.session.status,
+            "opened_at": closing.session.opened_at,
+            "closed_at": closing.session.closed_at,
+            "opened_by": _display_name(closing.session.opened_by),
+            "closed_by": _display_name(closing.session.closed_by),
+            "opening": opening.opening_quantity if opening else ZERO,
+            "opening_source": opening.source if opening else "PREVIOUS_CLOSING",
+            "new_stock": closing.new_stock,
+            "total": (opening.opening_quantity if opening else ZERO) + closing.new_stock,
+            "quantity_sold": closing.quantity_sold,
+            "sales_amount": closing.sales_amount,
+            "unit_price": closing.unit_price,
+            "complementary": closing.complementary,
+            "damage": closing.damage,
+            "adjustments_net": closing.adjustments_net,
+            "closing": closing.closing_quantity,
+            "physical_count": closing.physical_count,
+            "discrepancy": closing.discrepancy,
+        })
+    # A session still open: show live figures labelled as such.
+    if session is None or session.status == BarStoreSession.Status.OPEN:
+        open_sessions = BarStoreSession.objects.filter(
+            location=location, status=BarStoreSession.Status.OPEN,
+        )
+        if session is not None:
+            open_sessions = open_sessions.filter(pk=session.pk)
+        for open_session_row in open_sessions:
+            if any(line["session_reference"] == open_session_row.reference for line in session_lines):
+                continue
+            for row in session_rows(session=open_session_row):
+                if row["item_id"] != item.pk:
+                    continue
+                session_lines.append({
+                    "session_reference": open_session_row.reference,
+                    "session_date": open_session_row.session_date,
+                    "status": open_session_row.status,
+                    "opened_at": open_session_row.opened_at,
+                    "closed_at": None,
+                    "opened_by": _display_name(open_session_row.opened_by),
+                    "closed_by": "",
+                    "opening": row["opening"],
+                    "opening_source": row["opening_source"],
+                    "new_stock": row["new_stock"],
+                    "total": row["total"],
+                    "quantity_sold": row["quantity_sold"],
+                    "sales_amount": row["sales_amount"],
+                    "unit_price": row["unit_price"],
+                    "complementary": row["complementary"],
+                    "damage": row["damage"],
+                    "adjustments_net": row["adjustments_net"],
+                    "closing": row["closing"],
+                    "physical_count": None,
+                    "discrepancy": None,
+                })
+    session_lines.sort(key=lambda line: (line["session_date"], line["session_reference"]), reverse=True)
+
+    movement_q = Q(location=location, item=item)
+    if session is not None:
+        start, end = _window_bounds(session)
+        movement_q &= Q(occurred_at__gte=start, occurred_at__lt=end)
+    else:
+        if date_from is not None or date_to is not None:
+            from apps.core.utils import hotel_date_bounds
+
+            if date_from is not None and date_to is not None:
+                start, end = hotel_date_bounds(date_from, date_to)
+                movement_q &= Q(occurred_at__gte=start, occurred_at__lt=end)
+            elif date_from is not None:
+                start, _ = hotel_date_bounds(date_from, date_from)
+                movement_q &= Q(occurred_at__gte=start)
+            else:
+                _, end = hotel_date_bounds(date_to, date_to)
+                movement_q &= Q(occurred_at__lt=end)
+    movements = []
+    for movement in StockMovement.objects.filter(movement_q).select_related("actor").order_by("-occurred_at", "-pk")[:200]:
+        meta = movement.metadata or {}
+        movements.append({
+            "reference": movement.reference,
+            "type": movement.type,
+            "quantity_delta": movement.quantity_delta,
+            "occurred_at": movement.occurred_at,
+            "actor": _display_name(movement.actor),
+            "source_reference": movement.source_reference,
+            "notes": movement.notes,
+            "bar_workflow": meta.get("bar_workflow", ""),
+            "pos_order": meta.get("pos_order", ""),
+            "recipient": movement.recipient or meta.get("recipient", ""),
+        })
+
+    complementary = list(
+        BarStoreComplementary.objects.filter(session__location=location, item=item)
+        .select_related("session", "actor", "approved_by")
+        .order_by("-occurred_at")[:100]
+    )
+    damages = list(
+        BarStoreDamage.objects.filter(session__location=location, item=item)
+        .select_related("session", "actor", "approved_by")
+        .order_by("-occurred_at")[:100]
+    )
+    reconciliations = list(
+        BarStoreReconciliation.objects.filter(session__location=location, item=item)
+        .select_related("session", "actor", "approved_by")
+        .order_by("-occurred_at")[:100]
+    )
+    return {
+        "item": item,
+        "session_lines": session_lines,
+        "movements": movements,
+        "complementary": [
+            {
+                "reference": r.reference, "session_reference": r.session.reference,
+                "quantity": r.quantity, "occurred_at": r.occurred_at,
+                "recipient": r.recipient, "reason": r.reason,
+                "approved_by": r.approver_name, "actor": _display_name(r.actor),
+                "notes": r.notes,
+            }
+            for r in complementary
+        ],
+        "damages": [
+            {
+                "reference": r.reference, "session_reference": r.session.reference,
+                "quantity": r.quantity, "category": r.category,
+                "occurred_at": r.occurred_at, "reason": r.reason,
+                "responsible_staff": r.responsible_staff,
+                "approved_by": r.approver_name, "actor": _display_name(r.actor),
+                "notes": r.notes,
+            }
+            for r in damages
+        ],
+        "reconciliations": [
+            {
+                "reference": r.reference, "session_reference": r.session.reference,
+                "expected": r.expected_quantity, "physical": r.physical_quantity,
+                "difference": r.difference, "category": r.category,
+                "reason": r.reason, "occurred_at": r.occurred_at,
+                "approved_by": r.approver_name, "actor": _display_name(r.actor),
+            }
+            for r in reconciliations
+        ],
+    }

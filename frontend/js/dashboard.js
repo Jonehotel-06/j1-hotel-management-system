@@ -49,6 +49,7 @@
       { label: "Menu Printing", href: "menu-print.html", icon: "fileText", view: "menu-print", capabilities: ["pos.menu.manage", "restaurant.menu.manage", "bar.menu.manage", "pos.order.manage"] },
       { label: "Housekeeping", href: "housekeeping.html", icon: "bed", view: "housekeeping", capabilities: ["housekeeping.task.manage", "housekeeping.task.assign"] },
       { label: "Maintenance", href: "maintenance.html", icon: "settings", view: "maintenance", capabilities: ["maintenance.work_order.manage", "maintenance.work_order.assign"] },
+      { label: "Bar Store", href: "bar-store.html", icon: "wine", view: "bar-store", capabilities: ["bar_store.view"] },
       { label: "Inventory", href: "inventory.html", icon: "inbox", view: "inventory", capabilities: ["inventory.manage", "inventory.adjust.approve"], procurementPlacement: false },
       { label: "Procurement", href: "procurement.html", icon: "receipt", view: "procurement", capabilities: ["procurement.manage", "procurement.approve"] },
     ]},
@@ -186,6 +187,10 @@
     "service-qr.html": { roles: MANAGEMENT },
 
     /* Stores and procurement. */
+    /* Bar Store daily stock account (bin card): the bar floor keeps the card,
+       the store keeps custody, management authorises — matching the server's
+       bar_store.view / bar_store.operate / bar_store.adjust.approve grants. */
+    "bar-store.html": { roles: ["admin", "general_manager", "storekeeper", "procurement_officer", "waiter"] },
     "inventory.html": { roles: ["admin", "general_manager", "storekeeper", "procurement_officer"] },
     "procurement.html": { roles: ["admin", "general_manager", "storekeeper", "procurement_officer"] },
 

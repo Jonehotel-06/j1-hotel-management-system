@@ -1,4 +1,5 @@
 """Authoritative stock ledger, balance projection, suppliers, and procurement records."""
+import secrets
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
@@ -73,6 +74,7 @@ class StockLocation(TimeStampedModel):
         GENERAL = "GENERAL", "General store"
         MAIN = "MAIN", "Main Store"
         KITCHEN = "KITCHEN", "Kitchen Store"
+        BAR = "BAR", "Bar Store"
 
     code = models.CharField(max_length=40, unique=True)
     name = models.CharField(max_length=120, unique=True)
@@ -871,3 +873,363 @@ class StockIssueBatch(TimeStampedModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Manual ingredient-issue batches are append-only and cannot be deleted.")
+
+
+# ===========================================================================
+# Bar Store daily stock account (bin card)
+#
+# The Bar Store runs a traditional stock bin card: one manually opened and
+# manually closed stock session per stock day, with opening stocks, stock
+# received from the Main Store, quantity sold through the bar POS,
+# complimentary items, damages, and the closing stock that becomes the next
+# session's opening balance.
+#
+# Nothing here duplicates the authoritative ledger: every quantity-affecting
+# event posts an immutable ``StockMovement`` through
+# ``inventory_service.record_stock_movement`` and the rows below are the
+# human-readable evidence and frozen snapshots beside it. The bin-card
+# figures are DERIVED from the ledger inside each session's time window, so
+# there is still exactly one source of truth for stock.
+# ===========================================================================
+
+
+def _bar_reference(prefix):
+    return f"{prefix}-{timezone.now():%Y%m%d}-{secrets.token_hex(4).upper()}"
+
+
+class BarStoreSession(TimeStampedModel):
+    """One daily Bar Store stock account — opened and closed BY HAND.
+
+    A session is the bin-card page for one stock day. It never closes itself:
+    not at midnight, not at shift end, not when another staff member signs in.
+    The responsible staff member clicks Close Stock, and only then is the
+    account finalised and its closing balance frozen for the next hand-over.
+
+    ``window_start`` is the exact moment the session's accounting begins: the
+    previous session's ``closed_at`` (so stock movements that happen between
+    one close and the next open — a late POS sync, a night transfer — are
+    still accounted on this page instead of silently disappearing between
+    pages), or ``opened_at`` for the hotel's very first session.
+    """
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "Open"
+        CLOSED = "CLOSED", "Closed"
+
+    reference = models.CharField(max_length=64, unique=True, db_index=True)
+    location = models.ForeignKey(
+        StockLocation, on_delete=models.PROTECT, related_name="bar_store_sessions"
+    )
+    #: The stock day this account covers (hotel-local date, shown on the page).
+    session_date = models.DateField(db_index=True)
+    status = models.CharField(
+        max_length=8, choices=Status.choices, default=Status.OPEN, db_index=True
+    )
+    #: Accounting window start = previous session's close (or this open).
+    window_start = models.DateTimeField()
+    opened_at = models.DateTimeField()
+    opened_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="bar_store_sessions_opened",
+    )
+    closed_at = models.DateTimeField(null=True, blank=True)
+    closed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="bar_store_sessions_closed",
+    )
+    notes = models.CharField(max_length=500, blank=True, default="")
+    closing_notes = models.CharField(max_length=500, blank=True, default="")
+    #: Frozen totals + reconciliation evidence captured at close time.
+    closing_evidence = models.JSONField(default=dict, blank=True)
+    #: Concurrency sentinel: equals ``location_id`` while the session is OPEN
+    #: and NULL once closed. The unique constraint below is the database-level
+    #: guarantee that two staff members can never hold the Bar Store open
+    #: twice at once (a partial unique index is not portable to MySQL, and
+    #: NULLs are distinct in every supported backend, so any number of CLOSED
+    #: sessions coexist while only one row can carry the sentinel).
+    open_guard = models.IntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-session_date", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["location", "session_date"],
+                name="one_bar_store_session_per_location_per_day",
+            ),
+            models.UniqueConstraint(
+                fields=["location", "open_guard"],
+                name="one_open_bar_store_session_per_location",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["location", "status", "session_date"]),
+            models.Index(fields=["opened_by", "session_date"]),
+        ]
+
+    def __str__(self):
+        return f"{self.reference} · {self.session_date} · {self.status}"
+
+    @property
+    def is_open(self) -> bool:
+        return self.status == self.Status.OPEN
+
+
+class BarStoreOpeningLine(models.Model):
+    """Frozen opening quantity of one item on one session's bin-card page.
+
+    Copied at open time from the previous session's closing balance (or, for
+    the hotel's first session, from the verified starting stock at hand) so a
+    later change of price, name or stock can never rewrite what the page
+    originally showed.
+    """
+
+    session = models.ForeignKey(
+        BarStoreSession, on_delete=models.PROTECT, related_name="opening_lines"
+    )
+    item = models.ForeignKey(
+        StockItem, on_delete=models.PROTECT, related_name="bar_store_opening_lines"
+    )
+    #: Snapshots at freeze time — history never changes with the catalogue.
+    item_name = models.CharField(max_length=255)
+    item_sku = models.CharField(max_length=80, blank=True, default="")
+    base_unit = models.CharField(max_length=30, blank=True, default="")
+    opening_quantity = models.DecimalField(max_digits=14, decimal_places=4, default=ZERO)
+    #: PREVIOUS_CLOSING (hand-over) or OPENING_STOCK (first verified balance).
+    source = models.CharField(max_length=20, default="PREVIOUS_CLOSING")
+    #: The session the opening balance was inherited from, for display.
+    source_reference = models.CharField(max_length=64, blank=True, default="")
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["item__name", "pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["session", "item"], name="one_bar_opening_line_per_session_item"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("Bar Store opening lines are frozen and cannot be updated.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Bar Store opening lines are frozen and cannot be deleted.")
+
+
+class BarStoreClosingLine(models.Model):
+    """Frozen bin-card figures of one item, captured when the session closes.
+
+    Once the stock account is closed these numbers are permanent: the History
+    column reads them, the next session's opening balance comes from them, and
+    neither a price change nor a catalogue edit can alter them.
+    """
+
+    session = models.ForeignKey(
+        BarStoreSession, on_delete=models.PROTECT, related_name="closing_lines"
+    )
+    item = models.ForeignKey(
+        StockItem, on_delete=models.PROTECT, related_name="bar_store_closing_lines"
+    )
+    item_name = models.CharField(max_length=255)
+    item_sku = models.CharField(max_length=80, blank=True, default="")
+    base_unit = models.CharField(max_length=30, blank=True, default="")
+    #: Applicable selling price per base unit at close time (snapshot).
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    opening_quantity = models.DecimalField(max_digits=14, decimal_places=4, default=ZERO)
+    new_stock = models.DecimalField(max_digits=14, decimal_places=4, default=ZERO)
+    quantity_sold = models.DecimalField(max_digits=14, decimal_places=4, default=ZERO)
+    #: Actual sales revenue from the individual POS transaction lines.
+    sales_amount = models.DecimalField(max_digits=14, decimal_places=2, default=ZERO)
+    complementary = models.DecimalField(max_digits=14, decimal_places=4, default=ZERO)
+    damage = models.DecimalField(max_digits=14, decimal_places=4, default=ZERO)
+    #: Net of every other legitimate ledger movement in the session window
+    #: (POS unopened-item returns, approved adjustments, reconciliations,
+    #: write-offs not recorded as damage). Disclosed, never hidden.
+    adjustments_net = models.DecimalField(max_digits=14, decimal_places=4, default=ZERO)
+    closing_quantity = models.DecimalField(max_digits=14, decimal_places=4, default=ZERO)
+    #: Physical count entered at close (null when the expected balance was
+    #: accepted without a separate physical count).
+    physical_count = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    discrepancy = models.DecimalField(max_digits=14, decimal_places=4, null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["item__name", "pk"]
+        constraints = [
+            models.UniqueConstraint(fields=["session", "item"], name="one_bar_closing_line_per_session_item"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("Bar Store closing lines are frozen and cannot be updated.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Bar Store closing lines are frozen and cannot be deleted.")
+
+
+class BarStoreComplementary(models.Model):
+    """Append-only evidence of stock given out without customer payment.
+
+    Complimentary drinks are charged to the CEO, management or another
+    authorised complimentary account — they are NOT sales and must never
+    inflate sales revenue. Stock leaves the Bar Store exactly once, through
+    the linked ``StockMovement`` (type ``ISSUE``) posted in the same
+    transaction as this row.
+    """
+
+    reference = models.CharField(max_length=64, unique=True, db_index=True)
+    session = models.ForeignKey(
+        BarStoreSession, on_delete=models.PROTECT, related_name="complementary_records"
+    )
+    item = models.ForeignKey(
+        StockItem, on_delete=models.PROTECT, related_name="bar_store_complementary_records"
+    )
+    item_name = models.CharField(max_length=255)
+    item_sku = models.CharField(max_length=80, blank=True, default="")
+    base_unit = models.CharField(max_length=30, blank=True, default="")
+    quantity = models.DecimalField(max_digits=14, decimal_places=4, validators=[POSITIVE])
+    occurred_at = models.DateTimeField(default=timezone.now, db_index=True)
+    #: Who or what the stock was given to ("CEO", "Management", "Accountant", …).
+    recipient = models.CharField(max_length=120)
+    reason = models.CharField(max_length=500)
+    #: The staff member who authorised the give-away.
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="bar_store_complementary_approvals",
+    )
+    approver_name = models.CharField(max_length=120, blank=True, default="")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="bar_store_complementary_records",
+    )
+    movement = models.OneToOneField(
+        StockMovement, on_delete=models.PROTECT, related_name="bar_store_complementary"
+    )
+    notes = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        ordering = ["-occurred_at", "-pk"]
+        indexes = [models.Index(fields=["session", "occurred_at"])]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("Complementary records are append-only; record a correction instead.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Complementary records are append-only and cannot be deleted.")
+
+
+class BarStoreDamage(models.Model):
+    """Append-only evidence of broken, spoiled or lost stock.
+
+    Approved damage deducts stock through the linked ``StockMovement`` (type
+    ``WRITE_OFF``) in the same transaction. Damaged items are never sales and
+    never inflate revenue.
+    """
+
+    class Category(models.TextChoices):
+        BROKEN = "BROKEN", "Broken"
+        SPOILED = "SPOILED", "Spoiled / expired"
+        LOST = "LOST", "Lost"
+        OTHER = "OTHER", "Other"
+
+    reference = models.CharField(max_length=64, unique=True, db_index=True)
+    session = models.ForeignKey(
+        BarStoreSession, on_delete=models.PROTECT, related_name="damage_records"
+    )
+    item = models.ForeignKey(
+        StockItem, on_delete=models.PROTECT, related_name="bar_store_damage_records"
+    )
+    item_name = models.CharField(max_length=255)
+    item_sku = models.CharField(max_length=80, blank=True, default="")
+    base_unit = models.CharField(max_length=30, blank=True, default="")
+    quantity = models.DecimalField(max_digits=14, decimal_places=4, validators=[POSITIVE])
+    category = models.CharField(max_length=12, choices=Category.choices, default=Category.BROKEN)
+    occurred_at = models.DateTimeField(default=timezone.now, db_index=True)
+    reason = models.CharField(max_length=500)
+    #: The staff member on duty / responsible when the damage happened.
+    responsible_staff = models.CharField(max_length=120, blank=True, default="")
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="bar_store_damage_approvals",
+    )
+    approver_name = models.CharField(max_length=120, blank=True, default="")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="bar_store_damage_records",
+    )
+    movement = models.OneToOneField(
+        StockMovement, on_delete=models.PROTECT, related_name="bar_store_damage"
+    )
+    notes = models.CharField(max_length=500, blank=True, default="")
+
+    class Meta:
+        ordering = ["-occurred_at", "-pk"]
+        indexes = [models.Index(fields=["session", "occurred_at"])]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("Damage records are append-only; record a correction instead.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Damage records are append-only and cannot be deleted.")
+
+
+class BarStoreReconciliation(models.Model):
+    """Append-only evidence of a physical-stock reconciliation difference.
+
+    When physical stock does not match the calculated closing stock, the
+    difference is NEVER silently forced onto the balance: it is counted here
+    with its reason, category and authorising staff member, and the linked
+    ``StockMovement`` (an approved ``ADJUSTMENT``) moves the ledger to the
+    truth. Both numbers stay on record forever.
+    """
+
+    class Category(models.TextChoices):
+        SHRINKAGE = "SHRINKAGE", "Unexplained shrinkage"
+        DAMAGE = "DAMAGE", "Found broken / spoiled"
+        DATA_CORRECTION = "DATA_CORRECTION", "Correction of a recorded entry"
+        OTHER = "OTHER", "Other approved reason"
+
+    reference = models.CharField(max_length=64, unique=True, db_index=True)
+    session = models.ForeignKey(
+        BarStoreSession, on_delete=models.PROTECT, related_name="reconciliation_records"
+    )
+    item = models.ForeignKey(
+        StockItem, on_delete=models.PROTECT, related_name="bar_store_reconciliation_records"
+    )
+    item_name = models.CharField(max_length=255)
+    item_sku = models.CharField(max_length=80, blank=True, default="")
+    base_unit = models.CharField(max_length=30, blank=True, default="")
+    expected_quantity = models.DecimalField(max_digits=14, decimal_places=4)
+    physical_quantity = models.DecimalField(max_digits=14, decimal_places=4)
+    difference = models.DecimalField(max_digits=14, decimal_places=4)
+    category = models.CharField(max_length=16, choices=Category.choices, default=Category.SHRINKAGE)
+    reason = models.CharField(max_length=500)
+    occurred_at = models.DateTimeField(default=timezone.now, db_index=True)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="bar_store_reconciliation_approvals",
+    )
+    approver_name = models.CharField(max_length=120, blank=True, default="")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="bar_store_reconciliation_records",
+    )
+    movement = models.OneToOneField(
+        StockMovement, on_delete=models.PROTECT, related_name="bar_store_reconciliation"
+    )
+
+    class Meta:
+        ordering = ["-occurred_at", "-pk"]
+        indexes = [models.Index(fields=["session", "occurred_at"])]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("Reconciliation records are append-only; record a new correction instead.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Reconciliation records are append-only and cannot be deleted.")

@@ -1375,3 +1375,62 @@ class StockIssueBatchSerializer(serializers.ModelSerializer):
 
     def get_department_label(self, obj):
         return dict(StockDepartment.choices).get(obj.department, obj.department)
+
+
+# ---------------------------------------------------------------------------
+# Bar Store daily stock account (bin card)
+#
+# Read payloads are assembled by ``bar_store_service`` (they combine frozen
+# session snapshots with live ledger-derived figures); these serializers
+# validate the WRITE inputs at the API boundary exactly like the rest of this
+# module. The services validate again at the transaction boundary.
+# ---------------------------------------------------------------------------
+
+class BarStoreOpenSessionSerializer(serializers.Serializer):
+    session_date = serializers.DateField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=500)
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=128)
+
+
+class BarStoreCloseSessionSerializer(serializers.Serializer):
+    class PhysicalCountSerializer(serializers.Serializer):
+        item_id = serializers.IntegerField(min_value=1)
+        physical_quantity = serializers.DecimalField(max_digits=14, decimal_places=4)
+        reason = serializers.CharField(required=False, allow_blank=True, max_length=500)
+        category = serializers.CharField(required=False, allow_blank=True, max_length=16)
+
+    closing_notes = serializers.CharField(required=False, allow_blank=True, max_length=500)
+    approved_by_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    physical_counts = serializers.ListField(
+        child=PhysicalCountSerializer(), required=False, allow_empty=True,
+    )
+
+
+class BarStoreComplementaryCreateSerializer(serializers.Serializer):
+    item_id = serializers.IntegerField(min_value=1)
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=4)
+    recipient = serializers.CharField(max_length=120)
+    reason = serializers.CharField(max_length=500)
+    approved_by_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=500)
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=128)
+
+
+class BarStoreDamageCreateSerializer(serializers.Serializer):
+    item_id = serializers.IntegerField(min_value=1)
+    quantity = serializers.DecimalField(max_digits=14, decimal_places=4)
+    category = serializers.CharField(required=False, allow_blank=True, max_length=16)
+    reason = serializers.CharField(max_length=500)
+    responsible_staff = serializers.CharField(required=False, allow_blank=True, max_length=120)
+    approved_by_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=500)
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=128)
+
+
+class BarStoreCorrectionSerializer(serializers.Serializer):
+    item_id = serializers.IntegerField(min_value=1)
+    new_quantity = serializers.DecimalField(max_digits=14, decimal_places=4)
+    reason = serializers.CharField(max_length=500)
+    approved_by_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    notes = serializers.CharField(required=False, allow_blank=True, max_length=500)
+    idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=128)
