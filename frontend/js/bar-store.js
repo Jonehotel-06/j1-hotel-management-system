@@ -28,6 +28,7 @@
     selfCanApprove: false,
     permissions: { can_view: true, can_operate: false, can_approve: false },
     loading: false,
+    sessionLoadToken: 0,
   };
 
   /* ------------------------------------------------------------------ */
@@ -91,17 +92,20 @@
 
   async function loadSession(reference, opts) {
     const tbody = $("#bs-rows");
+    const requestToken = ++state.sessionLoadToken;
     if (tbody && !(opts && opts.quiet)) DATA.loading(tbody);
     try {
       const response = await window.API.barStoreSessionDetail(reference, {
         search: ($("#bs-search") && $("#bs-search").value.trim()) || "",
       });
+      if (requestToken !== state.sessionLoadToken) return;
       const payload = (response && response.data) || {};
       state.session = payload.session || null;
       state.rows = payload.rows || [];
       state.summary = payload.summary || null;
       renderAll();
     } catch (err) {
+      if (requestToken !== state.sessionLoadToken) return;
       if (tbody) {
         DATA.error(tbody, "The stock account could not be loaded",
           (err && err.message) || "Please try again in a moment.", 12);
@@ -135,6 +139,29 @@
       state.summary = null;
       renderAll();
     }
+  }
+
+  let autoRefreshTimer = null;
+  let autoRefreshInFlight = false;
+
+  function startAutoRefresh() {
+    if (autoRefreshTimer !== null) return;
+    const refreshVisibleSession = async function () {
+      if (autoRefreshInFlight || document.visibilityState === "hidden") return;
+      const current = activeSession();
+      if (!current) return;
+      autoRefreshInFlight = true;
+      try {
+        await loadSession(current.reference, { quiet: true });
+      } finally {
+        autoRefreshInFlight = false;
+      }
+    };
+    autoRefreshTimer = window.setInterval(refreshVisibleSession, 15000);
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState !== "hidden") refreshVisibleSession();
+    });
+    window.addEventListener("focus", refreshVisibleSession);
   }
 
   /* ------------------------------------------------------------------ */
@@ -255,6 +282,8 @@
     if (!host) return;
     const summary = state.summary;
     if (!summary) { host.innerHTML = ""; return; }
+    const financial = summary.financial_summary || null;
+    const session = activeSession() || {};
     const units = (summary.per_unit || []).map(function (t) {
       return '<tr><td><strong>' + esc(t.unit) + "</strong></td>" +
         '<td class="num">' + esc(qty(t.opening)) + "</td>" +
@@ -271,9 +300,61 @@
         ", counted " + esc(qty(r.physical)) + " (" + esc(qty(r.difference)) + ") — " +
         esc(r.reason) + " · authorised by " + esc(r.approved_by || "—") + "</li>";
     }).join("");
-    host.innerHTML =
+    const financialCard = function (label, value, isTotal) {
+      return '<div class="bs-financial-card' + (isTotal ? ' bs-financial-card-total' : '') + '">' +
+        '<span>' + esc(label) + '</span><strong>' + money(value) + '</strong></div>';
+    };
+    const financialDetail = function (label, value) {
+      return '<div class="bs-financial-detail"><span class="caption">' + esc(label) +
+        '</span><br><strong>' + money(value) + '</strong></div>';
+    };
+    const financialMarkup = financial
+      ? '<section class="bs-financial-summary" aria-label="Bar Store session sales financial summary">' +
+          '<div class="bs-financial-heading"><div><h3>BAR STORE — SESSION SALES SUMMARY</h3>' +
+            '<p class="caption">Session ' + esc(financial.session_reference || session.reference || '—') +
+            ' · ' + esc(when(financial.session_date || session.session_date)) + '</p>' +
+            '<p class="caption">Financial window: ' + esc(when(financial.window_start, true)) +
+            ' → ' + esc(when(financial.window_end, true)) + '</p>' +
+            '<p class="caption">Opened ' + esc(when(session.opened_at, true)) + ' by ' +
+            esc(session.opened_by || '—') + (session.closed_at ? ' · Closed ' +
+            esc(when(session.closed_at, true)) + ' by ' + esc(session.closed_by || '—') :
+            ' · Session open') + '</p></div></div>' +
+          '<div class="bs-financial-grid">' +
+            financialCard('Cash Received', financial.cash_received, false) +
+            financialCard('POS/Card Received', financial.pos_card_received, false) +
+            financialCard('Bank Transfer Received', financial.bank_transfer_received, false) +
+            financialCard('Total Amount Sold', financial.total_amount_sold, true) +
+          '</div>' +
+          '<div class="bs-financial-details" aria-label="Session financial accountability details">' +
+            financialDetail('Total captured tenders received', financial.total_received) +
+            financialDetail('Other payment methods received', financial.other_received) +
+            financialDetail('Gross posted Bar sales charges', financial.sales_value_before_returns) +
+            financialDetail('Posted sales returns / credits', financial.sales_returns) +
+            financialDetail('Sales charges reversed', financial.sales_reversals) +
+            financialDetail('Return credits reversed', financial.sales_return_reversals) +
+            financialDetail('Cash collections reversed', financial.cash_collections_reversed) +
+            financialDetail('POS/Card collections reversed', financial.pos_card_collections_reversed) +
+            financialDetail('Bank-transfer collections reversed', financial.bank_transfer_collections_reversed) +
+            financialDetail('Other collections reversed', financial.other_collections_reversed) +
+            financialDetail('Cash refunds paid', financial.cash_refunded) +
+            financialDetail('POS/Card refunds paid', financial.pos_card_refunded) +
+            financialDetail('Bank-transfer refunds paid', financial.bank_transfer_refunded) +
+            financialDetail('Other refunds paid', financial.other_refunded) +
+            financialDetail('Cash refund reversals received', financial.cash_refund_reversals_received) +
+            financialDetail('POS/Card refund reversals received', financial.pos_card_refund_reversals_received) +
+            financialDetail('Bank-transfer refund reversals received', financial.bank_transfer_refund_reversals_received) +
+            financialDetail('Other refund reversals received', financial.other_refund_reversals_received) +
+            financialDetail('Net received after refunds and reversals', financial.net_received) +
+            financialDetail('Outstanding balance on this session’s sales', financial.outstanding_balance) +
+            financialDetail('Pending refunds from returns in this session', financial.pending_refunds) +
+          '</div>' +
+          '<p class="caption bs-financial-note">Sales value and captured tenders are recorded as gross events; posted returns, refunds, and their reversals are shown separately. ' +
+            'Only active posted charges, return credits, and collections affect current outstanding balances.</p>' +
+        '</section>'
+      : '<div class="notice warning" role="note">The session financial summary is not available in the current response.</div>';
+    host.innerHTML = financialMarkup +
       '<div class="bs-summary-grid">' +
-        "<div><span class=\"caption\">Sales revenue (this session)</span><br><strong class=\"bs-money\">" +
+        "<div><span class=\"caption\">Stock-card sales amount</span><br><strong class=\"bs-money\">" +
           money(summary.sales_revenue) + "</strong></div>" +
         "<div><span class=\"caption\">Complimentary records</span><br><strong>" + esc(summary.complementary_records) + "</strong></div>" +
         "<div><span class=\"caption\">Damage records</span><br><strong>" + esc(summary.damage_records) + "</strong></div>" +
@@ -837,5 +918,5 @@
   if (!window.__barStoreAllowed) return;
 
   wire();
-  refresh().then(loadApprovers);
+  refresh().then(loadApprovers).finally(startAutoRefresh);
 })();

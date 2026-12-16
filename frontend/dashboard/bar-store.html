@@ -22,6 +22,21 @@
 .bs-pill-idle{background:rgba(160,90,20,.14);color:rgb(160,90,20)}
 .bs-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-left:auto}
 .bs-summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.75rem;padding:.75rem 1rem;border:1px solid var(--color-border,#d6d5d3);border-radius:.65rem;margin-bottom:1rem;background:var(--color-surface-alt,rgba(0,0,0,.02))}
+.bs-financial-summary{padding:1rem;margin:0 0 1rem;border:1px solid var(--color-border,#d6d5d3);border-radius:.7rem;background:var(--color-surface,#fff)}
+.bs-financial-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;flex-wrap:wrap;margin-bottom:.8rem}
+.bs-financial-heading h3{margin:0;font-size:1.05rem}
+.bs-financial-heading p{margin:.25rem 0 0}
+.bs-financial-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem}
+.bs-financial-card{min-width:0;padding:.8rem;border:1px solid var(--color-border,#d6d5d3);border-radius:.6rem;background:var(--color-surface-alt,rgba(0,0,0,.025))}
+.bs-financial-card span{display:block;font-size:.8rem;color:var(--color-text-muted,#6b6867)}
+.bs-financial-card strong{display:block;margin-top:.25rem;font-size:clamp(1.05rem,2.2vw,1.45rem);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.bs-financial-card-total{border-color:var(--color-primary,#a47b50);box-shadow:inset 0 0 0 1px var(--color-primary,#a47b50)}
+.bs-financial-details{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.6rem .9rem;margin-top:.8rem;padding-top:.8rem;border-top:1px solid var(--color-border,#d6d5d3)}
+.bs-financial-detail{min-width:0}
+.bs-financial-detail strong{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.bs-financial-note{margin:.65rem 0 0}
+@media(max-width:800px){.bs-financial-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){.bs-financial-summary{padding:.75rem}.bs-financial-grid{grid-template-columns:1fr}.bs-financial-card{padding:.7rem}}
 .bs-money{font-size:1.3rem}
 /* The bin-card table: the twelve paper-card headings, Item Name sticky left. */
 .bs-table-wrap{overflow:auto;max-width:100%;max-height:min(68vh,calc(100dvh - 15rem));min-height:180px;overscroll-behavior:contain}

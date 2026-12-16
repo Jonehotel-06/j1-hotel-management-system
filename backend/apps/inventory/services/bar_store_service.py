@@ -45,7 +45,8 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import Count, DateTimeField, Q, Sum
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 from apps.audit.services import log_action
@@ -454,8 +455,10 @@ def close_session(
     session.closed_by = actor
     session.closing_notes = str(closing_notes or "")[:500]
     session.open_guard = None
+    closing_summary = session_summary(session=session, rows=frozen_rows)
     session.closing_evidence = _json_safe({
-        "summary": session_summary(session=session, rows=frozen_rows),
+        "summary": closing_summary,
+        "financial_summary": closing_summary["financial_summary"],
         "reconciliations": [r.reference for r in created_reconciliations],
         "approved_by": _display_name(approver) or "",
         "closed_by": _display_name(actor) or "",
@@ -715,6 +718,437 @@ def _window_bounds(session):
     return session.window_start, end
 
 
+def session_financial_summary(*, session, end_at=None):
+    """Summarise Bar POS financial events in one stock-session window.
+
+    The reporting period is the same half-open accounting window as the stock
+    bin card: ``[window_start, closed_at)``. Sales charges, captured tenders,
+    return credits, refunds and their posted reversals are attributed by their
+    own recorded event timestamps. Gross events and reversal events are shown
+    separately, so a same-session reversal nets to zero without erasing the
+    immutable transaction history.
+
+    No financial rows are written here. Existing POS and finance records remain
+    the sources of truth. Closed sessions with saved close-time evidence return
+    that snapshot unchanged; legacy closed sessions without one are reconstructed
+    from their recorded event windows.
+    """
+    from apps.finance.models import FinancialLine, FinancialTransaction
+    from apps.pos.models import PosOrder, PosOrderReturn, PosTender
+    from apps.pos.services.order_classification import exclude_minimart_orders
+
+    # Preserve the report staff signed off at close. This also keeps a later
+    # tender/refund/reversal from rewriting historical closed-session figures.
+    if session.status == BarStoreSession.Status.CLOSED and end_at is None:
+        evidence = session.closing_evidence if isinstance(session.closing_evidence, dict) else {}
+        snapshot = evidence.get("financial_summary")
+        if not isinstance(snapshot, dict):
+            closing_summary = evidence.get("summary")
+            snapshot = closing_summary.get("financial_summary") if isinstance(closing_summary, dict) else None
+        if isinstance(snapshot, dict):
+            return dict(snapshot)
+
+    start, window_end = _window_bounds(session)
+    end = end_at or window_end
+    if end < start:
+        end = start
+
+    def in_window(queryset, *event_fields):
+        return queryset.annotate(
+            _session_event_at=Coalesce(*event_fields, output_field=DateTimeField())
+        ).filter(_session_event_at__gte=start, _session_event_at__lt=end)
+
+    def money(value):
+        return Decimal(value or 0).quantize(MONEY, rounding=ROUND_HALF_UP)
+
+    def reversal_events(original_type, **filters):
+        queryset = FinancialTransaction.objects.filter(
+            type=FinancialTransaction.Type.VOID,
+            status=FinancialTransaction.Status.POSTED,
+            currency__iexact="NGN",
+            reversal_of__type=original_type,
+            reversal_of__currency__iexact="NGN",
+            **filters,
+        )
+        return in_window(queryset, "posted_at", "occurred_at", "created_at")
+
+    def reversal_amount_rows(queryset, *group_fields):
+        return queryset.order_by().values(*group_fields).annotate(
+            total=Sum(
+                "lines__amount",
+                filter=Q(lines__direction=FinancialLine.Direction.DEBIT),
+            ),
+            count=Count("pk", distinct=True),
+        )
+
+    ngn_bar_orders = exclude_minimart_orders(
+        PosOrder.objects.filter(mode=PosOrder.Mode.BAR, currency__iexact="NGN")
+    )
+    bar_order_ids = ngn_bar_orders.values("pk")
+
+    # Count posted charges in their own event window even if they were later
+    # reversed. The reversal is a separate event below; cancelled orders that
+    # never received a posted charge have no qualifying charge transaction.
+    charged_orders = ngn_bar_orders.filter(
+        charge_transaction__type=FinancialTransaction.Type.POS_CHARGE,
+        charge_transaction__status__in=[
+            FinancialTransaction.Status.POSTED,
+            FinancialTransaction.Status.VOIDED,
+        ],
+        charge_transaction__currency__iexact="NGN",
+    )
+    sales_in_window = list(in_window(
+        charged_orders,
+        "charge_transaction__posted_at",
+        "charge_transaction__occurred_at",
+        "delivered_at",
+        "created_at",
+    ).distinct().only("pk", "total_amount", "returned_amount"))
+    gross_sales = money(sum(
+        (Decimal(order.total_amount or 0) for order in sales_in_window),
+        Decimal("0.00"),
+    ))
+
+    # Only active charges contribute a current unpaid balance. A reversed
+    # charge remains visible as its own event but cannot create an open balance.
+    active_sales = ngn_bar_orders.filter(
+        status=PosOrder.Status.DELIVERED,
+        charge_transaction__type=FinancialTransaction.Type.POS_CHARGE,
+        charge_transaction__status=FinancialTransaction.Status.POSTED,
+        charge_transaction__currency__iexact="NGN",
+    ).exclude(charge_transaction__reversals__status=FinancialTransaction.Status.POSTED)
+    active_sales_in_window = list(in_window(
+        active_sales,
+        "charge_transaction__posted_at",
+        "charge_transaction__occurred_at",
+        "delivered_at",
+        "created_at",
+    ).distinct().only("pk", "total_amount", "returned_amount"))
+    active_order_ids = [order.pk for order in active_sales_in_window]
+
+    sale_reversals = reversal_events(
+        FinancialTransaction.Type.POS_CHARGE,
+        reversal_of__pos_order_charge__pk__in=bar_order_ids,
+    ).aggregate(
+        total=Sum(
+            "lines__amount",
+            filter=Q(lines__direction=FinancialLine.Direction.DEBIT),
+        ),
+        count=Count("pk", distinct=True),
+    )
+    sales_reversed = money(sale_reversals["total"])
+    sales_reversal_count = int(sale_reversals["count"] or 0)
+
+    # Return credits are shown as original posted events, including a credit
+    # later reversed. The reversing VOID is a separate, positive sales
+    # adjustment in the session where it was posted.
+    return_credit_events = in_window(
+        PosOrderReturn.objects.filter(
+            order_id__in=bar_order_ids,
+            credit_transaction__type=FinancialTransaction.Type.ADJUSTMENT,
+            credit_transaction__status__in=[
+                FinancialTransaction.Status.POSTED,
+                FinancialTransaction.Status.VOIDED,
+            ],
+            credit_transaction__currency__iexact="NGN",
+        ),
+        "credit_transaction__posted_at",
+        "credit_transaction__occurred_at",
+        "created_at",
+    )
+    return_totals = return_credit_events.aggregate(
+        total=Sum("returned_amount"), count=Count("pk", distinct=True),
+    )
+    sales_returns = money(return_totals["total"])
+    sales_return_count = int(return_totals["count"] or 0)
+    active_return_events = return_credit_events.filter(
+        credit_transaction__status=FinancialTransaction.Status.POSTED,
+    ).exclude(credit_transaction__reversals__status=FinancialTransaction.Status.POSTED)
+
+    return_credit_reversals = reversal_events(
+        FinancialTransaction.Type.ADJUSTMENT,
+        reversal_of__pos_return_credit__order_id__in=bar_order_ids,
+    ).aggregate(
+        total=Sum(
+            "lines__amount",
+            filter=Q(lines__direction=FinancialLine.Direction.DEBIT),
+        ),
+        count=Count("pk", distinct=True),
+    )
+    sales_return_reversals = money(return_credit_reversals["total"])
+    sales_return_reversal_count = int(return_credit_reversals["count"] or 0)
+    total_amount_sold = money(
+        gross_sales - sales_returns + sales_return_reversals - sales_reversed
+    )
+
+    # A PosTender row is one captured receipt. Keep gross captured events even
+    # when a linked transaction was later voided; the posted reversal is shown
+    # separately so event-period totals reconcile without double counting.
+    payment_tenders = (
+        PosTender.objects.filter(
+            order_id__in=ngn_bar_orders.filter(
+                status__in=[PosOrder.Status.DELIVERED, PosOrder.Status.VOIDED],
+            ).values("pk"),
+            status=PosTender.Status.CAPTURED,
+            currency__iexact="NGN",
+            order__currency__iexact="NGN",
+        )
+        .filter(
+            Q(collection_transaction__isnull=True)
+            | Q(
+                collection_transaction__type=FinancialTransaction.Type.PAYMENT_COLLECTION,
+                collection_transaction__status__in=[
+                    FinancialTransaction.Status.POSTED,
+                    FinancialTransaction.Status.VOIDED,
+                ],
+            )
+        )
+    )
+    payment_events = in_window(
+        payment_tenders,
+        "captured_at",
+        "collection_transaction__posted_at",
+        "collection_transaction__occurred_at",
+        "created_at",
+    )
+    payment_rows = payment_events.values("method").annotate(
+        total=Sum("amount"), count=Count("pk", distinct=True),
+    )
+    payment_totals = {row["method"]: money(row["total"]) for row in payment_rows}
+    known_methods = {
+        PosTender.Method.CASH,
+        PosTender.Method.CARD,
+        PosTender.Method.BANK_TRANSFER,
+    }
+    cash_received = payment_totals.get(PosTender.Method.CASH, money(0))
+    pos_card_received = payment_totals.get(PosTender.Method.CARD, money(0))
+    bank_transfer_received = payment_totals.get(PosTender.Method.BANK_TRANSFER, money(0))
+    other_received = money(sum(
+        (amount for method, amount in payment_totals.items() if method not in known_methods),
+        Decimal("0.00"),
+    ))
+    total_received = money(sum(payment_totals.values(), Decimal("0.00")))
+    tender_count = sum(int(row["count"] or 0) for row in payment_rows)
+
+    # A posted reversal of a collection is a cash/card/bank outflow. Link it
+    # through the original collection's tender and restrict it to Bar orders.
+    collection_reversal_rows = reversal_amount_rows(
+        reversal_events(
+            FinancialTransaction.Type.PAYMENT_COLLECTION,
+            reversal_of__pos_tender_collection__order_id__in=bar_order_ids,
+        ),
+        "reversal_of__pos_tender_collection__method",
+    )
+    collection_reversal_totals = {
+        row["reversal_of__pos_tender_collection__method"]: money(row["total"])
+        for row in collection_reversal_rows
+    }
+    cash_collections_reversed = collection_reversal_totals.get(PosTender.Method.CASH, money(0))
+    pos_card_collections_reversed = collection_reversal_totals.get(PosTender.Method.CARD, money(0))
+    bank_transfer_collections_reversed = collection_reversal_totals.get(
+        PosTender.Method.BANK_TRANSFER, money(0)
+    )
+    other_collections_reversed = money(sum(
+        (amount for method, amount in collection_reversal_totals.items() if method not in known_methods),
+        Decimal("0.00"),
+    ))
+    total_collections_reversed = money(sum(collection_reversal_totals.values(), Decimal("0.00")))
+    collection_reversal_count = sum(int(row["count"] or 0) for row in collection_reversal_rows)
+
+    # Refund payouts are gross outflow events. If a later posted VOID reverses
+    # one, preserve the payout in its original window and report the return of
+    # funds separately in the reversal window.
+    refund_rows = in_window(
+        PosOrderReturn.objects.filter(
+            order_id__in=bar_order_ids,
+            refund_status=PosOrderReturn.RefundStatus.COMPLETED,
+            refund_transaction__type=FinancialTransaction.Type.REFUND,
+            refund_transaction__status__in=[
+                FinancialTransaction.Status.POSTED,
+                FinancialTransaction.Status.VOIDED,
+            ],
+            refund_transaction__currency__iexact="NGN",
+        ),
+        "refund_transaction__posted_at",
+        "refund_transaction__occurred_at",
+        "refund_recorded_at",
+        "created_at",
+    ).values("refund_method").annotate(
+        total=Sum("refund_due"), count=Count("pk", distinct=True),
+    )
+    refund_totals = {row["refund_method"]: money(row["total"]) for row in refund_rows}
+    cash_refunded = refund_totals.get(PosOrderReturn.RefundMethod.CASH, money(0))
+    pos_card_refunded = refund_totals.get(PosOrderReturn.RefundMethod.CARD, money(0))
+    bank_transfer_refunded = refund_totals.get(PosOrderReturn.RefundMethod.BANK_TRANSFER, money(0))
+    refund_methods = {
+        PosOrderReturn.RefundMethod.CASH,
+        PosOrderReturn.RefundMethod.CARD,
+        PosOrderReturn.RefundMethod.BANK_TRANSFER,
+    }
+    other_refunded = money(sum(
+        (amount for method, amount in refund_totals.items() if method not in refund_methods),
+        Decimal("0.00"),
+    ))
+    total_refunds_paid = money(sum(refund_totals.values(), Decimal("0.00")))
+    refund_count = sum(int(row["count"] or 0) for row in refund_rows)
+
+    refund_reversal_events = reversal_events(
+        FinancialTransaction.Type.REFUND,
+        reversal_of__pos_return_refund__order_id__in=bar_order_ids,
+    )
+    refund_reversal_rows = reversal_amount_rows(
+        refund_reversal_events,
+        "reversal_of__pos_return_refund__refund_method",
+    )
+    pending_refund_reversals = refund_reversal_events.filter(
+        reversal_of__pos_return_refund__credit_transaction__status=FinancialTransaction.Status.POSTED,
+    ).exclude(
+        reversal_of__pos_return_refund__credit_transaction__reversals__status=FinancialTransaction.Status.POSTED
+    ).aggregate(
+        total=Sum(
+            "lines__amount",
+            filter=Q(lines__direction=FinancialLine.Direction.DEBIT),
+        ),
+        count=Count("pk", distinct=True),
+    )
+    refund_reversal_totals = {
+        row["reversal_of__pos_return_refund__refund_method"]: money(row["total"])
+        for row in refund_reversal_rows
+    }
+    cash_refund_reversals_received = refund_reversal_totals.get(
+        PosOrderReturn.RefundMethod.CASH, money(0)
+    )
+    pos_card_refund_reversals_received = refund_reversal_totals.get(
+        PosOrderReturn.RefundMethod.CARD, money(0)
+    )
+    bank_transfer_refund_reversals_received = refund_reversal_totals.get(
+        PosOrderReturn.RefundMethod.BANK_TRANSFER, money(0)
+    )
+    other_refund_reversals_received = money(sum(
+        (amount for method, amount in refund_reversal_totals.items() if method not in refund_methods),
+        Decimal("0.00"),
+    ))
+    total_refund_reversals_received = money(sum(refund_reversal_totals.values(), Decimal("0.00")))
+    refund_reversal_count = sum(int(row["count"] or 0) for row in refund_reversal_rows)
+
+    # The balance uses active postings across the order's life, not just this
+    # window. Cap each order separately so an overpayment cannot hide another
+    # sale's unpaid balance.
+    paid_by_order = {}
+    credited_by_order = {}
+    if active_order_ids:
+        paid_rows = (
+            PosTender.objects.filter(
+                order_id__in=active_order_ids,
+                status=PosTender.Status.CAPTURED,
+                currency__iexact="NGN",
+            )
+            .filter(
+                Q(collection_transaction__isnull=True)
+                | Q(
+                    collection_transaction__type=FinancialTransaction.Type.PAYMENT_COLLECTION,
+                    collection_transaction__status=FinancialTransaction.Status.POSTED,
+                )
+            )
+            .exclude(collection_transaction__reversals__status=FinancialTransaction.Status.POSTED)
+            .values("order_id")
+            .annotate(total=Sum("amount"))
+        )
+        paid_by_order = {row["order_id"]: money(row["total"]) for row in paid_rows}
+        credit_rows = (
+            PosOrderReturn.objects.filter(
+                order_id__in=active_order_ids,
+                credit_transaction__type=FinancialTransaction.Type.ADJUSTMENT,
+                credit_transaction__status=FinancialTransaction.Status.POSTED,
+                credit_transaction__currency__iexact="NGN",
+            )
+            .exclude(credit_transaction__reversals__status=FinancialTransaction.Status.POSTED)
+            .values("order_id")
+            .annotate(total=Sum("returned_amount"))
+        )
+        credited_by_order = {row["order_id"]: money(row["total"]) for row in credit_rows}
+    outstanding_balance = money(sum((
+        max(
+            Decimal("0.00"),
+            money(order.total_amount)
+            - credited_by_order.get(order.pk, money(0))
+            - paid_by_order.get(order.pk, money(0)),
+        )
+        for order in active_sales_in_window
+    ), Decimal("0.00")))
+
+    pending_return_statuses = [
+        PosOrderReturn.RefundStatus.PENDING,
+        PosOrderReturn.RefundStatus.AWAITING_APPROVAL,
+        PosOrderReturn.RefundStatus.PROCESSING,
+        PosOrderReturn.RefundStatus.FAILED,
+    ]
+    pending_return_totals = active_return_events.filter(
+        refund_due__gt=0,
+        refund_status__in=pending_return_statuses,
+    ).aggregate(total=Sum("refund_due"), count=Count("pk", distinct=True))
+    pending_refunds = money(
+        (pending_return_totals["total"] or 0) + (pending_refund_reversals["total"] or 0)
+    )
+    pending_refund_count = (
+        int(pending_return_totals["count"] or 0)
+        + int(pending_refund_reversals["count"] or 0)
+    )
+    # A posted refund reversal always remains an inflow event. It reopens a
+    # refund obligation only while the corresponding sales credit is active.
+
+    return {
+        "session_reference": session.reference,
+        "session_date": session.session_date,
+        "session_status": session.status,
+        "currency": "NGN",
+        "window_start": start,
+        "window_end": end,
+        "sales_order_count": len(sales_in_window),
+        "sales_value_before_returns": gross_sales,
+        "sales_returns": sales_returns,
+        "sales_return_count": sales_return_count,
+        "sales_reversals": sales_reversed,
+        "sales_reversal_count": sales_reversal_count,
+        "sales_return_reversals": sales_return_reversals,
+        "sales_return_reversal_count": sales_return_reversal_count,
+        "total_amount_sold": total_amount_sold,
+        "cash_received": cash_received,
+        "pos_card_received": pos_card_received,
+        "bank_transfer_received": bank_transfer_received,
+        "other_received": other_received,
+        "total_received": total_received,
+        "captured_tender_count": tender_count,
+        "cash_collections_reversed": cash_collections_reversed,
+        "pos_card_collections_reversed": pos_card_collections_reversed,
+        "bank_transfer_collections_reversed": bank_transfer_collections_reversed,
+        "other_collections_reversed": other_collections_reversed,
+        "total_collections_reversed": total_collections_reversed,
+        "collection_reversal_count": collection_reversal_count,
+        "cash_refunded": cash_refunded,
+        "pos_card_refunded": pos_card_refunded,
+        "bank_transfer_refunded": bank_transfer_refunded,
+        "other_refunded": other_refunded,
+        "total_refunds_paid": total_refunds_paid,
+        "refund_count": refund_count,
+        "cash_refund_reversals_received": cash_refund_reversals_received,
+        "pos_card_refund_reversals_received": pos_card_refund_reversals_received,
+        "bank_transfer_refund_reversals_received": bank_transfer_refund_reversals_received,
+        "other_refund_reversals_received": other_refund_reversals_received,
+        "total_refund_reversals_received": total_refund_reversals_received,
+        "refund_reversal_count": refund_reversal_count,
+        "net_received": money(
+            total_received
+            - total_refunds_paid
+            - total_collections_reversed
+            + total_refund_reversals_received
+        ),
+        "outstanding_balance": outstanding_balance,
+        "pending_refunds": pending_refunds,
+        "pending_refund_count": pending_refund_count,
+    }
+
+
 def _session_movement_rows(session):
     start, end = _window_bounds(session)
     return (
@@ -950,6 +1384,7 @@ def session_summary(*, session, rows=None):
         "item_count": len(rows),
         "per_unit": sorted(per_unit.values(), key=lambda t: t["unit"]),
         "sales_revenue": revenue.quantize(MONEY),
+        "financial_summary": session_financial_summary(session=session),
         "complementary_records": complementary.count(),
         "damage_records": damages.count(),
         "reconciliation_count": reconciliations.count(),
