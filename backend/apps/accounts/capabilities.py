@@ -466,3 +466,103 @@ def capability_codes_for_user(user: "User") -> frozenset[str]:
 def has_capability(user: "User", capability: str) -> bool:
     """Return whether an active authenticated user holds a named capability."""
     return str(capability or "") in capability_codes_for_user(user)
+
+
+# ---------------------------------------------------------------------------
+# Combined operational duties (audited per-user capability presets)
+#
+# Preserves the single-primary-role / 13-department consolidation model:
+# an employee keeps ONE primary ``User.role`` (for payroll, scheduling, and
+# primary department identity), while an Administrator may explicitly grant
+# the audited capability set of a compatible secondary role (for example,
+# combining Store Keeper and Accountant duties on one account). Sensitive
+# approval capabilities and ``rooms_inspection.*`` are never bundled.
+# ---------------------------------------------------------------------------
+COMBINED_DUTY_PRESETS: dict[str, dict] = {
+    "ACCOUNTANT": {
+        "key": "ACCOUNTANT",
+        "label": "Accountant duties",
+        "description": (
+            "Adds Accounts, financial reports, payments, receipts, expenses, "
+            "and payroll view/manage capabilities as audited overrides."
+        ),
+        "source_role": "ACCOUNTANT",
+        "required_marker_capabilities": ("reports.financial.view", "payment.read"),
+    },
+    "STOREKEEPER": {
+        "key": "STOREKEEPER",
+        "label": "Store Keeper duties",
+        "description": (
+            "Adds Inventory, stock recording, Bar Store bin-card, and store "
+            "operations capabilities as audited overrides."
+        ),
+        "source_role": "STOREKEEPER",
+        "required_marker_capabilities": ("inventory.manage", "inventory.record"),
+    },
+    "STOREKEEPER_ACCOUNTANT": {
+        "key": "STOREKEEPER_ACCOUNTANT",
+        "label": "Storekeeper + Accountant",
+        "description": (
+            "Combines Store Keeper and Accountant operational capabilities "
+            "without altering the account's primary role or department."
+        ),
+        "source_roles": ("STOREKEEPER", "ACCOUNTANT"),
+        "required_marker_capabilities": (
+            "inventory.manage", "inventory.record",
+            "reports.financial.view", "payment.read",
+        ),
+    },
+}
+
+
+def preset_capability_codes(preset_key: str, *, target_role: str = "") -> list[str]:
+    """Return active, non-sensitive capability codes granted by a duty preset."""
+    from .departments import SENSITIVE_APPROVAL_CAPABILITIES
+    from .models import RoleCapability, User
+
+    preset = COMBINED_DUTY_PRESETS.get(str(preset_key or "").strip().upper())
+    if not preset:
+        return []
+    roles = preset.get("source_roles") or (preset["source_role"],)
+    codes = set(
+        RoleCapability.objects.filter(role__in=roles, capability__is_active=True)
+        .values_list("capability__code", flat=True)
+    )
+    codes -= set(SENSITIVE_APPROVAL_CAPABILITIES)
+    codes = {code for code in codes if not code.startswith("rooms_inspection.")}
+    if target_role == User.Role.PROCUREMENT_OFFICER:
+        codes = {code for code in codes if not code.startswith("payroll.")}
+    return sorted(codes)
+
+
+def active_combined_duties(user: "User") -> list[dict]:
+    """Identify secondary operational duties held via effective capabilities."""
+    if not getattr(user, "is_authenticated", False):
+        return []
+    held = capability_codes_for_user(user)
+    primary = str(getattr(user, "role", "") or "").upper()
+    duties: list[dict] = []
+    for key in ("ACCOUNTANT", "STOREKEEPER"):
+        if primary == key:
+            continue
+        preset = COMBINED_DUTY_PRESETS[key]
+        markers = preset["required_marker_capabilities"]
+        if all(code in held for code in markers):
+            duties.append({"key": key, "label": preset["label"]})
+    return duties
+
+
+def has_secondary_department_access(user: "User", target_department: str) -> bool:
+    """Allow cross-department portal access ONLY when explicit capabilities exist."""
+    if not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+        return False
+    target = str(target_department or "").strip().upper()
+    held = capability_codes_for_user(user)
+    if target in ("ACCOUNTANT", "ACCOUNTS"):
+        return "reports.financial.view" in held and (
+            "payment.read" in held or "expense.manage" in held
+        )
+    if target in ("STORE", "STORES", "STORE_KEEPER", "STORE-KEEPER", "INVENTORY", "STORES_INVENTORY"):
+        return "inventory.manage" in held and "inventory.record" in held
+    return False
+

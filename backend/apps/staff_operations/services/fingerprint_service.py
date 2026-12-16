@@ -523,6 +523,13 @@ def is_staff_authorized_for_department(staff: User, target_department: str) -> b
         "MANAGER", "MANAGEMENT", "GENERAL_MANAGER", "GENERAL-MANAGER", "PROCUREMENT", "ADMIN_PROCUREMENT",
     ):
         return True
+    # Explicit audited combined duties (e.g. Storekeeper + Accountant) grant
+    # department dashboard/subdomain access only when the required capabilities
+    # are held on the user account — never via role-guessing.
+    from apps.accounts.capabilities import has_secondary_department_access
+
+    if has_secondary_department_access(staff, target):
+        return True
     return False
 
 

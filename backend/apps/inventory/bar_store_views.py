@@ -136,6 +136,7 @@ def _row_payload(row):
         "item_id": row["item_id"],
         "item_name": row["item_name"],
         "item_sku": row["item_sku"],
+        "category": row.get("category") or "",
         "base_unit": row["base_unit"],
         "unit_label": unit_label(row["base_unit"]),
         "opening": row["opening"],
@@ -176,12 +177,23 @@ class BarStoreStatusView(APIView):
             .first()
         )
         from apps.accounts.capabilities import has_capability
+        from apps.hotel.models import HotelSettings
+        from .models import StockCategory
+
+        commencement_date = HotelSettings.get_settings().opening_stock_commencement_date
+        category_order = list(
+            StockCategory.objects.filter(is_active=True)
+            .order_by("sort_order", "name", "pk")
+            .values("id", "name", "service_area", "sort_order")
+        )
 
         return success_response(_jsonable({
             "location": {"id": location.pk, "code": location.code, "name": location.name},
             "has_open_session": active is not None,
             "active_session": _session_brief(active) if active else None,
             "latest_session": _session_brief(latest) if latest else None,
+            "opening_stock_commencement_date": commencement_date,
+            "category_order": category_order,
             "permissions": {
                 "can_view": has_capability(request.user, bar_store_service.BAR_VIEW_CAPABILITY),
                 "can_operate": has_capability(request.user, BAR_OPERATE_CAPABILITY),

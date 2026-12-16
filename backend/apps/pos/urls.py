@@ -10,6 +10,7 @@ urlpatterns = [
     path("menu/", views.PosMenuView.as_view(), name="menu"),
     path("menu/barcode-lookup/", views.PosBarcodeLookupView.as_view(), name="menu-barcode-lookup"),
     path("menu/categories/", views.PosMenuCategoryManagementView.as_view(), name="menu-categories"),
+    path("menu/categories/reorder/", views.PosMenuCategoryReorderView.as_view(), name="menu-categories-reorder"),
     path("menu/categories/<int:pk>/", views.PosMenuCategoryManagementDetailView.as_view(), name="menu-category-detail"),
     path("menu/items/", views.PosMenuItemManagementView.as_view(), name="menu-items"),
     path("menu/items/<int:pk>/", views.PosMenuItemManagementDetailView.as_view(), name="menu-item-detail"),

@@ -150,11 +150,15 @@
     state.permissions = profile.permissions || [];
     state.capabilities = [];
     state.capabilitiesLoaded = false;
+    try { sessionStorage.removeItem("jone.capabilities"); } catch (_) {}
     return state.user;
   }
 
   function clearSession() {
-    try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
+    try {
+      sessionStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem("jone.capabilities");
+    } catch (_) {}
     JONE.storage.remove(KEY);
     state.user = null; state.role = null; state.permissions = [];
     state.capabilities = []; state.capabilitiesLoaded = false;
@@ -214,6 +218,15 @@
       const payload = response && response.data || {};
       state.capabilities = Array.isArray(payload.capabilities) ? payload.capabilities.slice() : [];
       state.capabilitiesLoaded = true;
+      try {
+        const uid = state.user && state.user.id != null ? String(state.user.id) : "";
+        if (uid) {
+          sessionStorage.setItem("jone.capabilities", JSON.stringify({
+            user_id: uid,
+            capabilities: state.capabilities,
+          }));
+        }
+      } catch (_) {}
       return state.capabilities.slice();
     }).catch((error) => {
       // Role-based UX remains a fallback only when the capability read fails;
@@ -312,6 +325,14 @@
         state.user = profile.user || profile;
         state.role = normRole(state.user.role || profile.role);
         state.permissions = state.user.permissions || profile.permissions || [];
+        try {
+          const cached = JSON.parse(sessionStorage.getItem("jone.capabilities") || "null");
+          const uid = state.user && state.user.id != null ? String(state.user.id) : "";
+          if (cached && uid && String(cached.user_id) === uid && Array.isArray(cached.capabilities)) {
+            state.capabilities = cached.capabilities.slice();
+            state.capabilitiesLoaded = true;
+          }
+        } catch (_) {}
       }
     }
   }
@@ -396,6 +417,7 @@
     storeSession(res.data);
     adoptDeskEnrolment(res.data);
     setAPITokenProvider();
+    try { await loadCapabilities({ force: true }); } catch (_) {}
     return res.data;
   }
 
@@ -410,6 +432,7 @@
     storeSession(res.data);
     adoptDeskEnrolment(res.data);
     setAPITokenProvider();
+    try { await loadCapabilities({ force: true }); } catch (_) {}
     return res.data;
   }
 
@@ -435,7 +458,8 @@
   }
 
   /* Guards for dashboard pages. Call Auth.guard() on page load. */
-  function guard(minRole) {
+  function guard(minRole, opts) {
+    opts = opts || {};
     restore();
     if (!isAuthenticated()) {
       const next = encodeURIComponent(location.pathname + location.search);
@@ -447,8 +471,10 @@
       location.replace("/403.html");
       return false;
     }
-    const allowed = Array.isArray(minRole) ? hasAnyRole(minRole) : hasRole(minRole);
-    if (minRole && !allowed) {
+    const allowedByRole = !minRole || (Array.isArray(minRole) ? hasAnyRole(minRole) : hasRole(minRole));
+    const allowedByCapability = Array.isArray(opts.capabilities) && opts.capabilities.length > 0 &&
+      state.capabilitiesLoaded && hasAnyCapability(opts.capabilities);
+    if (!allowedByRole && !allowedByCapability) {
       // Not enough permission (frontend only; backend enforces too). Show 403.
       location.replace("/403.html");
       return false;

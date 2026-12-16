@@ -153,6 +153,12 @@
           night can always still be checked in on a later day of their stay.</div>
       </div>
 
+      <h3 style="font-size:var(--fs-md);margin:1.4rem 0 0.9rem;">Inventory &amp; Bar Store accounting</h3>
+      <div class="form-grid fg-2">
+        <div class="field"><label class="field-label" for="st-opening-stock-date">Opening stock commencement date</label><input class="input" id="st-opening-stock-date" name="opening_stock_commencement_date" type="date">
+          <div class="hint">Official date when opening stock accounting begins. When set, new Bar Store stock accounts and opening-stock records with an explicit effective date cannot be dated earlier than this date. Leave blank until the commencement date is approved.</div></div>
+      </div>
+
       <h3 style="font-size:var(--fs-md);margin:1.4rem 0 0.9rem;">Front Desk desktop &amp; attendance security</h3>
       <div class="form-grid fg-2">
         <div class="field"><label class="field-label" for="st-frontdesk-ip">Front Desk desktop address or network</label><input class="input" id="st-frontdesk-ip" name="front_desk_desktop_ip" autocomplete="off" spellcheck="false" placeholder="e.g. 102.89.34.7 or 102.89.34.0/24">
@@ -229,7 +235,8 @@
     "phone","email","google_maps_url","google_review_url","social_links","check_in_time","check_out_time",
     "min_stay_nights","max_stay_nights","currency","service_fee",
     "deposit_percent","pending_booking_minutes","cancellation_deadline_hours",
-    "cancellation_fee_percent","restrict_check_in_to_booked_date","front_desk_desktop_ip","policy_text"];
+    "cancellation_fee_percent","restrict_check_in_to_booked_date","front_desk_desktop_ip",
+    "opening_stock_commencement_date","policy_text"];
 
   function role(){
     // Single source of truth for the signed-in profile: auth.js state.

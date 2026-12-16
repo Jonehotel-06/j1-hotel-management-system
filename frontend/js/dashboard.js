@@ -154,12 +154,12 @@
     "enquiries.html": { roles: FRONT_DESK },
 
     /* Money — a department sees its own front door, never somebody else's. */
-    "payments.html": { roles: FINANCE },
-    "receipts.html": { roles: FINANCE },
-    "receipt-details.html": { roles: FINANCE },
-    "accounting.html": { roles: ["admin", "general_manager", "accountant"] },
-    "accounting-ledger.html": { roles: ["admin", "general_manager", "accountant"] },
-    "payroll.html": { roles: ["admin", "general_manager", "accountant"] },
+    "payments.html": { roles: FINANCE, allowCapabilities: ["payment.read"] },
+    "receipts.html": { roles: FINANCE, allowCapabilities: ["payment.read"] },
+    "receipt-details.html": { roles: FINANCE, allowCapabilities: ["payment.read"] },
+    "accounting.html": { roles: ["admin", "general_manager", "accountant"], allowCapabilities: ["reports.financial.view"] },
+    "accounting-ledger.html": { roles: ["admin", "general_manager", "accountant"], allowCapabilities: ["reports.financial.view"] },
+    "payroll.html": { roles: ["admin", "general_manager", "accountant"], allowCapabilities: ["payroll.view", "payroll.manage", "payroll.approve"] },
     "reports.html": { roles: MANAGEMENT },
     "approvals.html": { roles: ["admin", "general_manager", "accountant",
       "procurement_officer", "storekeeper", "receptionist"] },
@@ -190,9 +190,9 @@
     /* Bar Store daily stock account (bin card): the bar floor keeps the card,
        the store keeps custody, management authorises — matching the server's
        bar_store.view / bar_store.operate / bar_store.adjust.approve grants. */
-    "bar-store.html": { roles: ["admin", "general_manager", "storekeeper", "procurement_officer", "waiter"] },
-    "inventory.html": { roles: ["admin", "general_manager", "storekeeper", "procurement_officer"] },
-    "procurement.html": { roles: ["admin", "general_manager", "storekeeper", "procurement_officer"] },
+    "bar-store.html": { roles: ["admin", "general_manager", "storekeeper", "procurement_officer", "waiter"], allowCapabilities: ["bar_store.view"] },
+    "inventory.html": { roles: ["admin", "general_manager", "storekeeper", "procurement_officer"], allowCapabilities: ["inventory.manage", "inventory.adjust.approve"] },
+    "procurement.html": { roles: ["admin", "general_manager", "storekeeper", "procurement_officer"], allowCapabilities: ["procurement.manage", "procurement.approve"] },
 
     /* People. */
     "workforce.html": { roles: ["admin", "general_manager", "accountant",
@@ -241,6 +241,10 @@
     if (rule.public) return true;
     if (Array.isArray(rule.capabilities)) {
       return typeof auth.hasAnyCapability === "function" && auth.hasAnyCapability(rule.capabilities);
+    }
+    if (Array.isArray(rule.allowCapabilities) && auth.state && auth.state.capabilitiesLoaded &&
+        typeof auth.hasAnyCapability === "function" && auth.hasAnyCapability(rule.allowCapabilities)) {
+      return true;
     }
     const roles = rule.everyone ? (auth.OPERATIONAL_ROLES || []) : (rule.roles || []);
     return roles.length > 0 && auth.hasAnyRole(roles);
@@ -1021,7 +1025,15 @@
      and never surfaces in a deployed build. */
   function boot(minRole, options) {
     options = options || {};
-    if (!window.Auth.guard(minRole)) return false;
+    const currentPage = String(location.pathname || "").split("/").pop();
+    const pageRule = pageAccessFor(currentPage);
+    const guardOpts = {};
+    if (Array.isArray(options.allowCapabilities)) {
+      guardOpts.capabilities = options.allowCapabilities;
+    } else if (pageRule && Array.isArray(pageRule.allowCapabilities)) {
+      guardOpts.capabilities = pageRule.allowCapabilities;
+    }
+    if (!window.Auth.guard(minRole, guardOpts)) return false;
     /* The menu is painted from this role's snapshot when one exists (already
        done by the pre-paint script, in the same paint as the page); otherwise
        it is rendered ONCE, after the capability read settles, so a limited

@@ -615,8 +615,8 @@ ITEM_ORDERINGS = {
     "-barcode": ("-barcode",),
     "price": ("base_price", "name"),
     "-price": ("-base_price", "name"),
-    "category": ("category__name", "name"),
-    "-category": ("-category__name", "name"),
+    "category": ("category__sort_order", "category__name", "sort_order", "name"),
+    "-category": ("-category__sort_order", "-category__name", "-sort_order", "-name"),
     "sort_order": ("sort_order", "name"),
     "-sort_order": ("-sort_order", "name"),
     "updated": ("-updated_at",),
@@ -716,6 +716,60 @@ class PosMenuCategoryManagementDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         _ensure_menu_area(request.user, serializer.validated_data.get("service_area", category.service_area))
         return success_response(MenuCategoryManageSerializer(serializer.save()).data, message="Menu category updated.")
+
+
+@extend_schema(tags=["Admin · POS"], summary="Reorder POS menu categories")
+class PosMenuCategoryReorderView(APIView):
+    permission_classes = [HasCapability]
+    required_capabilities = ("pos.menu.manage", "restaurant.menu.manage", "bar.menu.manage")
+    require_any_capability = True
+
+    @transaction.atomic
+    def post(self, request):
+        from rest_framework.exceptions import ValidationError
+
+        ordered_ids = request.data.get("ordered_ids")
+        if not isinstance(ordered_ids, list) or not ordered_ids:
+            raise ValidationError({"ordered_ids": "Provide a non-empty list of category ids."})
+        try:
+            unique_ids = list(dict.fromkeys(int(pk) for pk in ordered_ids))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError({"ordered_ids": "Every category id must be a positive integer."}) from exc
+        if any(pk <= 0 for pk in unique_ids):
+            raise ValidationError({"ordered_ids": "Every category id must be a positive integer."})
+
+        categories = {
+            row.pk: row
+            for row in MenuCategory.objects.select_for_update().filter(pk__in=unique_ids)
+        }
+        missing = [pk for pk in unique_ids if pk not in categories]
+        if missing:
+            raise ValidationError({"ordered_ids": f"Unknown category id(s): {missing}."})
+        for cat in categories.values():
+            _ensure_menu_area(request.user, cat.service_area)
+
+        for idx, pk in enumerate(unique_ids, start=1):
+            cat = categories[pk]
+            if cat.sort_order != idx:
+                cat.sort_order = idx
+                cat.save(update_fields=["sort_order", "updated_at"])
+
+        log_action(
+            actor=request.user,
+            action="POS_MENU_CATEGORIES_REORDERED",
+            request=request,
+            summary=f"Reordered {len(unique_ids)} POS menu categories",
+            changes={"ordered_ids": unique_ids},
+        )
+        updated = (
+            MenuCategory.objects.filter(pk__in=unique_ids)
+            .annotate(item_count=Count("items"))
+            .order_by("sort_order", "name")
+        )
+        return success_response(
+            MenuCategoryManageSerializer(updated, many=True).data,
+            message="Category order updated.",
+        )
 
 
 @extend_schema(tags=["Admin · POS"], summary="Manage POS menu items")

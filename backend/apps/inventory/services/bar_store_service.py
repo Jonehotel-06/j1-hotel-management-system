@@ -246,6 +246,17 @@ def open_session(*, actor, session_date=None, notes="", request=None) -> tuple[B
     StockLocation.objects.select_for_update().get(pk=location.pk)
     now = timezone.now()
     day = session_date or hotel_today()
+    from apps.hotel.models import HotelSettings
+    from datetime import timedelta
+
+    commencement_date = HotelSettings.get_settings().opening_stock_commencement_date
+    if commencement_date is not None and day < commencement_date:
+        raise ValidationError({
+            "session_date": (
+                f"Opening stock accounting commences on {commencement_date:%d %B %Y}. "
+                f"Select {commencement_date.isoformat()} or a later date."
+            )
+        })
     existing_open = (
         BarStoreSession.objects.select_for_update()
         .filter(location=location, status=BarStoreSession.Status.OPEN)
@@ -261,10 +272,18 @@ def open_session(*, actor, session_date=None, notes="", request=None) -> tuple[B
             )
         })
     if BarStoreSession.objects.filter(location=location, session_date=day).exists():
+        latest_day = (
+            BarStoreSession.objects.filter(location=location)
+            .order_by("-session_date", "-pk")
+            .values_list("session_date", flat=True)
+            .first()
+        )
+        next_day = (max(latest_day, day) + timedelta(days=1)) if latest_day else (day + timedelta(days=1))
         raise ValidationError({
             "session_date": (
                 f"A stock account already exists for {day:%d %B %Y}. Closed accounts "
-                "stay on record permanently and cannot be re-opened."
+                f"stay on record permanently and cannot be re-opened. Choose {next_day:%d %B %Y} "
+                "or another unrecorded stock day."
             )
         })
     previous = (
@@ -388,10 +407,18 @@ def close_session(
         if category not in BarStoreReconciliation.Category.values:
             raise ValidationError({"physical_counts": "Choose a valid reconciliation category."})
         item = StockItem.objects.get(pk=row["item_id"])
+        balance = StockBalance.objects.select_for_update().filter(item=item, location=session.location).first()
+        if balance is None:
+            raise ValidationError({
+                "physical_counts": (
+                    f"No stock balance record exists yet for {row['item_name']} at {session.location.name}. "
+                    "Record opening or received stock before reconciling a physical count."
+                )
+            })
         # The controlled adjustment path: an immutable ADJUSTMENT movement
         # plus StockBalanceAdjustment evidence — history is never rewritten.
         adjustment, _created = adjust_stock_balance(
-            balance=StockBalance.objects.get(item=item, location=session.location),
+            balance=balance,
             new_quantity=physical,
             reason=f"Bar Store reconciliation {session.reference}: {reason}",
             actor=actor,
@@ -796,6 +823,7 @@ def session_rows(*, session, search: str = "", count_results=None):
                 "item_id": item.pk,
                 "item_name": (opening.item_name if opening else item.name),
                 "item_sku": (opening.item_sku if opening else item.sku),
+                "category": str(getattr(item, "category", "") or "").strip(),
                 "base_unit": (opening.base_unit if opening else item.base_unit) or item.base_unit,
                 "opening": (opening.opening_quantity if opening else ZERO),
                 "opening_source": (opening.source if opening else "MID_SESSION"),
@@ -833,6 +861,15 @@ def session_rows(*, session, search: str = "", count_results=None):
                 row["_consumption"].append(movement)
         elif movement.type in NEW_STOCK_TYPES and delta > ZERO:
             row["new_stock"] += delta
+        elif (movement.type == StockMovement.Type.OPENING
+              and delta > ZERO
+              and row["opening"] == ZERO
+              and row["opening_source"] == "MID_SESSION"):
+            # First-time opening stock posted after the session started belongs
+            # in Opening Stocks rather than being hidden inside adjustments_net.
+            row["opening"] += delta
+            row["opening_source"] = "OPENING_STOCK"
+            row["opening_source_reference"] = movement.reference
         elif (movement.type == StockMovement.Type.ADJUSTMENT
               and str(movement.source_key or "").startswith(POS_REVERSAL_KEY_PREFIX)
               and delta > ZERO):
@@ -867,10 +904,13 @@ def session_rows(*, session, search: str = "", count_results=None):
         if closing is not None and closing.get("physical") is not None:
             row["physical_count"] = closing["physical"]
             row["discrepancy"] = closing.get("discrepancy")
-        if search_text and search_text not in row["item_name"].lower() and search_text not in row["item_sku"].lower():
+        if search_text and search_text not in row["item_name"].lower() and search_text not in row["item_sku"].lower() and search_text not in row["category"].lower():
             continue
         rows.append(row)
-    rows.sort(key=lambda r: (r["item_name"].lower(), r["item_id"]))
+    from .category_ordering import category_rank_map, category_sort_key
+
+    rank_map = category_rank_map()
+    rows.sort(key=lambda r: (category_sort_key(r["category"], rank_map), r["item_name"].lower(), r["item_id"]))
     return rows
 
 

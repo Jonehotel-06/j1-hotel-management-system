@@ -65,7 +65,7 @@ class HotelSettingsAdminSerializer(serializers.ModelSerializer):
             "service_fee", "deposit_percent",
             "pending_booking_minutes", "cancellation_deadline_hours",
             "cancellation_fee_percent", "restrict_check_in_to_booked_date",
-            "front_desk_desktop_ip",
+            "front_desk_desktop_ip", "opening_stock_commencement_date",
             "updated_at",
         ]
         read_only_fields = ["updated_at", "tax_rate_percent"]

@@ -9,12 +9,19 @@ be rejected by the model or, worse, rewrite stock history.
 from django.contrib import admin
 
 from .models import (
+    BarStoreClosingLine,
+    BarStoreComplementary,
+    BarStoreDamage,
+    BarStoreOpeningLine,
+    BarStoreReconciliation,
+    BarStoreSession,
     GoodsReceipt,
     GoodsReceiptLine,
     PurchaseOrder,
     PurchaseOrderLine,
     PurchaseOrderPayment,
     StockBalance,
+    StockCategory,
     StockConsumptionRequest,
     StockConsumptionRequestEvent,
     StockCount,
@@ -25,6 +32,7 @@ from .models import (
     StockMovement,
     StockRecipe,
     StockRecipeLine,
+    StockUnit,
     Supplier,
 )
 
@@ -179,3 +187,61 @@ class StockCountAdmin(ReadOnlyAdmin):
 class StockCountEventAdmin(ReadOnlyAdmin):
     list_display = ("stock_count", "type", "actor", "created_at")
     list_filter = ("type",)
+
+
+@admin.register(StockCategory)
+class StockCategoryAdmin(admin.ModelAdmin):
+    list_display = ("sort_order", "name", "service_area", "is_active", "updated_at")
+    list_display_links = ("name",)
+    list_editable = ("sort_order", "is_active")
+    list_filter = ("service_area", "is_active")
+    search_fields = ("name", "description")
+    ordering = ("sort_order", "name", "pk")
+
+
+@admin.register(StockUnit)
+class StockUnitAdmin(admin.ModelAdmin):
+    list_display = ("code", "label", "description", "is_active")
+    list_filter = ("is_active",)
+    search_fields = ("code", "label", "description")
+
+
+@admin.register(BarStoreSession)
+class BarStoreSessionAdmin(ReadOnlyAdmin):
+    list_display = ("reference", "location", "session_date", "status", "opened_at", "opened_by", "closed_at", "closed_by")
+    list_filter = ("status", "location")
+    search_fields = ("reference", "notes", "closing_notes")
+    date_hierarchy = "session_date"
+
+
+@admin.register(BarStoreOpeningLine)
+class BarStoreOpeningLineAdmin(ReadOnlyAdmin):
+    list_display = ("session", "item_name", "opening_quantity", "source", "source_reference")
+    search_fields = ("item_name", "item_sku", "source_reference")
+
+
+@admin.register(BarStoreClosingLine)
+class BarStoreClosingLineAdmin(ReadOnlyAdmin):
+    list_display = ("session", "item_name", "opening_quantity", "new_stock", "quantity_sold", "closing_quantity", "sales_amount")
+    search_fields = ("item_name", "item_sku")
+
+
+@admin.register(BarStoreComplementary)
+class BarStoreComplementaryAdmin(ReadOnlyAdmin):
+    list_display = ("reference", "session", "item_name", "quantity", "recipient", "approver_name", "occurred_at")
+    search_fields = ("reference", "item_name", "recipient", "reason")
+
+
+@admin.register(BarStoreDamage)
+class BarStoreDamageAdmin(ReadOnlyAdmin):
+    list_display = ("reference", "session", "item_name", "quantity", "category", "approver_name", "occurred_at")
+    list_filter = ("category",)
+    search_fields = ("reference", "item_name", "reason")
+
+
+@admin.register(BarStoreReconciliation)
+class BarStoreReconciliationAdmin(ReadOnlyAdmin):
+    list_display = ("reference", "session", "item_name", "expected_quantity", "physical_quantity", "difference", "category", "occurred_at")
+    list_filter = ("category",)
+    search_fields = ("reference", "item_name", "reason")
+

@@ -649,7 +649,12 @@ class AdminUserPermissionsView(APIView):
     permission_classes = [IsAdminRole]
 
     def get(self, request, pk: int):
-        from .capabilities import capability_codes_for_user
+        from .capabilities import (
+            COMBINED_DUTY_PRESETS,
+            active_combined_duties,
+            capability_codes_for_user,
+            preset_capability_codes,
+        )
         from .models import RoleCapability, UserCapabilityOverride
 
         target = User.objects.filter(pk=pk).first()
@@ -673,6 +678,15 @@ class AdminUserPermissionsView(APIView):
             }
             for ov in UserCapabilityOverride.objects.select_related("capability").filter(user=target)
         ]
+        duty_presets = [
+            {
+                "key": key,
+                "label": meta["label"],
+                "description": meta["description"],
+                "capabilities": preset_capability_codes(key, target_role=target.role),
+            }
+            for key, meta in COMBINED_DUTY_PRESETS.items()
+        ]
         return success_response({
             "user_id": target.pk,
             "email": target.email,
@@ -681,10 +695,13 @@ class AdminUserPermissionsView(APIView):
             "effective_capabilities": effective,
             "role_capabilities": role_defaults,
             "overrides": overrides,
+            "duty_presets": duty_presets,
+            "active_combined_duties": active_combined_duties(target),
         })
 
     def post(self, request, pk: int):
-        from .models import Capability, UserCapabilityOverride
+        from .capabilities import COMBINED_DUTY_PRESETS, preset_capability_codes
+        from .models import Capability, RoleCapability, UserCapabilityOverride
 
         target = User.objects.filter(pk=pk).first()
         if target is None:
@@ -692,11 +709,40 @@ class AdminUserPermissionsView(APIView):
         if target.role == User.Role.ADMIN:
             raise ValidationError({"user": "Administrator accounts hold all capabilities by default."})
 
+        duty_preset = (request.data.get("duty_preset") or "").strip().upper()
         capability_code = (request.data.get("capability_code") or "").strip()
         effect = (request.data.get("effect") or "").strip().upper()
         reason = str(request.data.get("reason") or "")[:255]
+        action_name = "USER_CAPABILITY_OVERRIDE_UPDATED"
+        granted_for_preset = []
 
-        if capability_code:
+        if duty_preset:
+            if duty_preset == "CLEAR_OVERRIDES":
+                UserCapabilityOverride.objects.filter(user=target).delete()
+                action_name = "USER_CAPABILITY_OVERRIDES_CLEARED"
+            elif duty_preset in COMBINED_DUTY_PRESETS:
+                preset_codes = preset_capability_codes(duty_preset, target_role=target.role)
+                if not preset_codes:
+                    raise ValidationError({"duty_preset": "No active capabilities are available for this preset."})
+                primary_codes = set(
+                    RoleCapability.objects.filter(role=target.role, capability__is_active=True)
+                    .values_list("capability__code", flat=True)
+                )
+                preset_reason = reason or f"Combined duty preset: {COMBINED_DUTY_PRESETS[duty_preset]['label']}"
+                for cap in Capability.objects.filter(code__in=preset_codes, is_active=True):
+                    if cap.code in primary_codes:
+                        continue
+                    UserCapabilityOverride.objects.update_or_create(
+                        user=target,
+                        capability=cap,
+                        defaults={"effect": "GRANT", "reason": preset_reason[:255], "updated_by": request.user},
+                    )
+                    granted_for_preset.append(cap.code)
+                action_name = "USER_DUTY_PRESET_APPLIED"
+                reason = preset_reason[:255]
+            else:
+                raise ValidationError({"duty_preset": "Unknown duty preset."})
+        elif capability_code:
             cap = Capability.objects.filter(code=capability_code, is_active=True).first()
             if cap is None:
                 raise ValidationError({"capability_code": "Unknown capability code."})
@@ -731,10 +777,16 @@ class AdminUserPermissionsView(APIView):
             delattr(target, "_jone_capability_codes")
         log_action(
             actor=request.user,
-            action="USER_CAPABILITY_OVERRIDE_UPDATED",
+            action=action_name,
             instance=target,
             request=request,
-            metadata={"capability_code": capability_code, "effect": effect, "reason": reason},
+            metadata={
+                "duty_preset": duty_preset or None,
+                "granted_codes": sorted(granted_for_preset) if granted_for_preset else None,
+                "capability_code": capability_code,
+                "effect": effect,
+                "reason": reason,
+            },
         )
         return self.get(request, pk=pk)
 

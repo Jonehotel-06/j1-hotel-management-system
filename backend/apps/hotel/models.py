@@ -171,6 +171,17 @@ class HotelSettings(models.Model):
         ),
     )
 
+    # Inventory & Bar Store opening stock commencement date
+    opening_stock_commencement_date = models.DateField(
+        null=True, blank=True,
+        help_text=(
+            "Official date the hotel's opening stock accounting commences (YYYY-MM-DD). "
+            "When set, new Bar Store stock accounts and opening-stock records with an "
+            "explicit effective date cannot be dated earlier than this commencement date. "
+            "Leave blank if opening stock commencement is not yet configured."
+        ),
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

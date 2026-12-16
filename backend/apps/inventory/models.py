@@ -1233,3 +1233,48 @@ class BarStoreReconciliation(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Reconciliation records are append-only and cannot be deleted.")
+
+
+class StockCategory(TimeStampedModel):
+    """Configurable display ordering for free-text StockItem categories.
+
+    Keeping ``StockItem.category`` as a string preserves full backward
+    compatibility with existing stock items, imports, filters, and API payloads
+    while letting admins and storekeepers manage category display order in the
+    database instead of hard-coding it.
+    """
+
+    class ServiceArea(models.TextChoices):
+        BAR = "BAR", "Bar Store"
+        GENERAL = "GENERAL", "General Inventory"
+        KITCHEN = "KITCHEN", "Kitchen"
+        MINIMART = "MINIMART", "Mini Mart"
+
+    name = models.CharField(max_length=120)
+    normalized_name = models.CharField(max_length=120, unique=True, db_index=True, editable=False)
+    service_area = models.CharField(
+        max_length=24, choices=ServiceArea.choices, default=ServiceArea.BAR, db_index=True,
+    )
+    sort_order = models.PositiveIntegerField(default=100, db_index=True)
+    description = models.CharField(max_length=255, blank=True, default="")
+    is_active = models.BooleanField(default=True, db_index=True)
+
+    class Meta:
+        ordering = ["sort_order", "name", "pk"]
+        verbose_name_plural = "Stock categories"
+        indexes = [models.Index(fields=["is_active", "sort_order"])]
+
+    def __str__(self):
+        return f"{self.sort_order}. {self.name}"
+
+    def clean(self):
+        clean_name = " ".join(str(self.name or "").strip().split())
+        if not clean_name:
+            raise ValidationError({"name": "Category name is required."})
+        self.name = clean_name
+        self.normalized_name = clean_name.lower()
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        super().save(*args, **kwargs)
+

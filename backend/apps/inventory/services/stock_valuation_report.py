@@ -210,5 +210,19 @@ def build_stock_valuation(category="ALL"):
         "unsupported_currency_count": sum(1 for r in selected if any(flag.startswith("UNSUPPORTED_CURRENCY_") for flag in r["integrity_flags"])),
     }
     grand["totals_are_partial"] = bool(grand["missing_cost_count"] or grand["missing_selling_price_count"])
+    from .category_ordering import category_rank_map, category_sort_key
+
+    item_categories = dict(
+        StockItem.objects.filter(pk__in=[r["item_id"] for r in rows]).values_list("pk", "category")
+    )
+    rank_map = category_rank_map()
+    rows.sort(
+        key=lambda r: (
+            str(r.get("location_name") or "").lower(),
+            category_sort_key(item_categories.get(r["item_id"], ""), rank_map),
+            str(r.get("item_name") or "").lower(),
+            r["item_id"],
+        )
+    )
     return {"category": category, "currency": "NGN", "rows": rows,
             "category_totals": category_totals, "grand_totals": grand}

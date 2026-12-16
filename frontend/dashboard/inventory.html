@@ -317,7 +317,7 @@
             <div class="inv-status-pills" data-inv-status-summary
               style="display:flex;gap:.5rem;flex-wrap:wrap;padding:.75rem 1rem 0;"></div>
             <p class="caption" data-inv-category-totals role="status" aria-live="polite"></p>
-            <div class="table-wrap" tabindex="0" role="region" aria-label="Cumulative stock at hand">
+            <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="Cumulative stock at hand">
               <table class="table inv-stock-table">
                 <thead>
                   <tr>
@@ -354,7 +354,7 @@
             recipe. Each immutable ledger movement records the dish, batch, preparation date, store, receiving employee,
             unit and conversion evidence.</div>
           <div class="panel-body no-pad">
-            <div class="table-wrap" tabindex="0" role="region" aria-label="Manual dish ingredient issue batches">
+            <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="Manual dish ingredient issue batches">
               <table class="table">
                 <thead>
                   <tr>
@@ -391,7 +391,7 @@
                 data-inv-stock-out-apply>Apply</button></div>
           </div>
           <div class="panel-body no-pad">
-            <div class="table-wrap" tabindex="0" role="region" aria-label="Manual stock-out transactions">
+            <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="Manual stock-out transactions">
               <table class="table">
                 <thead>
                   <tr>
@@ -429,7 +429,7 @@
                 data-inv-kitchen-issue-apply>Apply</button></div>
           </div>
           <div class="panel-body no-pad">
-            <div class="table-wrap" tabindex="0" role="region" aria-label="Kitchen issue transactions">
+            <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="Kitchen issue transactions">
               <table class="table">
                 <thead>
                   <tr>
@@ -466,7 +466,7 @@
             </div>
           </div>
           <div class="panel-body no-pad">
-            <div class="table-wrap" tabindex="0" role="region" aria-label="Configured measurement units">
+            <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="Configured measurement units">
               <table class="table">
                 <thead>
                   <tr>
@@ -502,7 +502,7 @@
             </div>
           </div>
           <div class="panel-body no-pad">
-            <div class="table-wrap" tabindex="0" role="region" aria-label="Stock-count snapshots">
+            <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="Stock-count snapshots">
               <table class="table">
                 <thead>
                   <tr>
@@ -540,7 +540,7 @@
                 data-inv-consumption-apply>Apply</button></div>
           </div>
           <div class="panel-body no-pad">
-            <div class="table-wrap" tabindex="0" role="region" aria-label="POS inventory consumption hand-offs">
+            <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="POS inventory consumption hand-offs">
               <table class="table">
                 <thead>
                   <tr>
@@ -565,7 +565,7 @@
                   data-icon="plus" data-size="15"></span> New recipe version</button></div>
           </div>
           <div class="panel-body no-pad">
-            <div class="table-wrap" tabindex="0" role="region" aria-label="POS stock recipes">
+            <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="POS stock recipes">
               <table class="table">
                 <thead>
                   <tr>
@@ -587,7 +587,8 @@
           <div class="panel-head">
             <h2>Stock catalog</h2>
             <div class="panel-actions"><button class="btn btn-sm btn-outline" type="button" data-inv-item>Add
-                item</button><button class="btn btn-sm" type="button" data-inv-location>Add location</button></div>
+                item</button><button class="btn btn-sm btn-outline" type="button" data-inv-categories>Category
+                order</button><button class="btn btn-sm" type="button" data-inv-location>Add location</button></div>
           </div>
           <div class="split-panels">
             <section class="panel" style="margin:0">
@@ -606,7 +607,7 @@
                 </div>
               </div>
               <div class="panel-body no-pad">
-                <div class="table-wrap" tabindex="0" role="region" aria-label="Stock items">
+                <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="Stock items">
                   <table class="table">
                     <thead>
                       <tr>
@@ -632,7 +633,7 @@
                     placeholder="Search code or name" aria-label="Search stock locations"></div>
               </div>
               <div class="panel-body no-pad">
-                <div class="table-wrap" tabindex="0" role="region" aria-label="Stock locations">
+                <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="Stock locations">
                   <table class="table">
                     <thead>
                       <tr>
@@ -755,7 +756,7 @@
           </div>
           <div class="panel-body">
             <div data-stock-valuation-totals role="status" aria-live="polite"></div>
-            <div class="table-wrap" tabindex="0" role="region" aria-label="Current stock valuation detail">
+            <div class="table-wrap table-sticky-wrap" tabindex="0" role="region" aria-label="Current stock valuation detail">
               <table class="table table-tight">
                 <thead>
                   <tr>
@@ -1154,7 +1155,79 @@
       async function newItem() { var result = await JONE.dashboard.formModal({ title: "Add stock item", submitText: "Create item", fields: [skuSearchField(), { name: "name", label: "Item name", type: "text", required: true }, { name: "category", label: "Category", type: "text" }, { name: "barcode", label: "Barcode (optional)", type: "text", help: "Scan or type the barcode printed on the pack. Stock at hand and the SKU search then find this item by it." }, { name: "base_unit", label: "Count stock in (base unit)", type: "select", required: true, options: stockUnitOptions("PIECE"), help: "The unit every balance, issue, receipt and report is counted in. Choose Pieces for loose items; a crate/carton/bag is a PURCHASE container, so record how many pieces it holds instead of counting the container." }, { name: "item_type", label: "How this item is used", type: "select", required: true, options: itemTypeOptions(), help: "Sellable products are deducted by a configured direct sale or a recipe; ingredients by their recipe; consumables and reusable assets leave through an internal issue to a department." }, { name: "stock_consumption_mode", label: "Active stock consumption route", type: "select", required: true, options: consumptionModeOptions(), help: "MANUAL suppresses automatic POS recipe deduction for this ingredient; record its dish, batch and ingredients through Food issues instead." }, { name: "units_per_pack", label: "Pieces in one pack/bag (optional)", type: "number", step: "any", min: "0.01", help: "e.g. 24 for a pack of 24 pieces." }, { name: "pack_price", label: "Actual price per pack/bag (NGN, optional)", type: "number", step: "0.01", min: "0", help: "With pieces-per-pack entered, the per-piece cost is calculated from this when the piece price is 0." }, { name: "reorder_level", label: "Reorder level", type: "number", step: "any", value: "0" }, { name: "standard_cost", label: "Purchase cost per base unit — standard cost (NGN)", type: "number", step: "0.01", value: "0.00" }, { name: "unit_selling_price", label: "Expected selling price per base unit (NGN, optional)", type: "number", step: "0.01", min: "0", help: "Leave blank when unknown; Mini Mart and configured direct-sale prices are used when applicable." }, { name: "opening_quantity", label: "Opening quantity (optional)", type: "number", step: "0.0001", min: "0.0001", help: "Only for existing stock when first setting up this item. Leave blank to create the catalog item without a balance." }, OPS.searchPicker({ name: "opening_location_id", label: "Opening stock location", resource: "inventoryLocations", params: { active: "true" }, placeholder: "Search an active stock location", display: function (row) { return (row.code || "") + " · " + (row.name || ""); } }), { name: "opening_unit", label: "Opening quantity unit", type: "select", options: [{ value: "", label: "Use the item's base unit" }].concat(stockUnitOptions()), help: "The unit you COUNTED in. The balance is still stored in the base unit above; a container unit (crate/carton/bag) needs the real number of base units it holds." }, { name: "opening_conversion_factor", label: "Base units in one selected unit (if needed)", type: "number", step: "0.0001", min: "0.0001", help: "For example, enter the actual number of bottles in this item's carton. Do not guess. Leave blank when recording in the base unit." }, { name: "notes", label: "Notes", type: "textarea", rows: 2 }].concat(directSaleFields()), values: { base_unit: "PIECE", reorder_level: "0", standard_cost: "0.00", item_type: "CONSUMABLE", direct_sale_quantity: "1" }, onSubmit: async function (values) { if (values.clear_direct_sale) { values.direct_sale_menu_item = null; } delete values.clear_direct_sale; await window.API.create("inventoryItems", OPS.omitEmpty(values)); return { message: "Stock item created." }; } }); if (result) { JONE.ui.toast("Stock item created.", "success"); loadCatalogItems(1); loadBalances(1); } }
       async function newLocation() { var result = await JONE.dashboard.formModal({ title: "Add stock location", submitText: "Create location", values: { is_reception: "false" }, fields: [{ name: "code", label: "Code", type: "text", required: true }, { name: "name", label: "Name", type: "text", required: true }, { name: "description", label: "Description", type: "textarea", rows: 2 }, { name: "operational_role", label: "Operational store role", type: "select", options: [{ value: "", label: "Default (legacy store code)" }, { value: "MAIN", label: "Main Store" }, { value: "KITCHEN", label: "Kitchen store" }, { value: "GENERAL", label: "General / other" }], help: "Main Store issues check-in amenities; only Kitchen Issues can issue to a Kitchen store." }, { name: "is_reception", label: "Reception Department store", type: "select", options: [{ value: "false", label: "No" }, { value: "true", label: "Yes — use for guest amenities" }], help: "Only one active location can be the configured Reception store. No code is hard-coded." }], onSubmit: async function (values) { values.is_reception = values.is_reception === "true"; await window.API.create("inventoryLocations", values); return { message: "Stock location created." }; } }); if (result) { JONE.ui.toast("Stock location created.", "success"); loadCatalogLocations(); } }
       async function issueStock() { var result = await JONE.dashboard.formModal({ title: "Record internal stock issue / wastage", submitText: "Record issue", wide: true, fields: [itemPicker(true), locationPicker(true), { name: "quantity", label: "Quantity", type: "number", step: "0.0001", required: true, help: "Count in the unit you choose next; a crate/carton is converted with this item's own pack size." }, { name: "unit", label: "Quantity unit", type: "select", options: [{ value: "", label: "Use the item's base unit" }].concat(stockUnitOptions()), help: "The unit you counted out of the store. Leave blank to issue the base unit." }, { name: "conversion_factor", label: "Base units in one selected unit (only if the item has no pack size)", type: "number", step: "0.0001", min: "0.0001", help: "For example how many bottles one crate holds. Never guess." }, { name: "type", label: "Issue type", type: "select", required: true, options: [{ value: "ISSUE", label: "General operational issue" }, { value: "MAINTENANCE_ISSUE", label: "Maintenance issue" }, { value: "WRITE_OFF", label: "Wastage / spoilage / write-off" }] }, { name: "department", label: "Receiving department", type: "select", required: true, options: departmentOptions(), help: "Who is receiving the stock. An internal issue is not a sale: it creates no POS revenue and no extra expense." }, { name: "recipient", label: "Person receiving / taking custody", type: "text", placeholder: "Required for reusable assets (towels, plates, cutlery)" }, { name: "source_reference", label: "Source reference", type: "text", placeholder: "Optional work order or purpose" }, { name: "notes", label: "Reason / notes", type: "textarea", rows: 2, help: "Why the stock is leaving the store: it is recorded on the immutable movement." }], values: { type: "ISSUE" }, onSubmit: async function (values) { values = OPS.omitEmpty(values); values.idempotency_key = OPS.newIdempotencyKey("stock-issue"); await window.API.create("inventoryIssues", values); return { message: "Stock issue recorded." }; } }); if (result) { JONE.ui.toast("Stock issue recorded.", "success"); loadBalances(); } }
-      async function openingStock() { var key = OPS.newIdempotencyKey("stock-opening"); var result = await JONE.dashboard.formModal({ title: "Record opening stock balance", submitText: "Record opening stock", wide: true, fields: [itemPicker(true), locationPicker(true), { name: "unit", label: "Quantity unit", type: "select", options: [{ value: "", label: "Use the item's base unit" }].concat(stockUnitOptions()), help: "The balance stays in the item's base unit. Select the unit you counted." }, { name: "quantity", label: "Opening quantity", type: "number", step: "0.0001", min: "0.0001", required: true }, { name: "conversion_factor", label: "Base units in one selected unit (if needed)", type: "number", step: "0.0001", min: "0.0001", help: "For a container, enter the actual quantity of base units it contains for this item. Never guess. Leave blank for the base unit." }, { name: "unit_cost", label: "Purchase cost per ONE base unit (NGN, optional)", type: "number", step: "0.01", min: "0", help: "Leave blank to use the item's standard cost. This is not the selling price." }, { name: "notes", label: "Notes", type: "textarea", rows: 2 }], onSubmit: async function (values) { values = OPS.omitEmpty(values); values.idempotency_key = key; var response = await window.API.create("inventoryOpeningStock", values); return { message: (response && response.message) || "Opening stock recorded." }; } }); if (result) { JONE.ui.toast(result.message || "Opening stock recorded.", "success"); loadBalances(); } }
+      async function openingStock() { var commDate = null; try { var sResp = await window.API.get(window.APP_CONFIG.API_ENDPOINTS.inventorySettings); commDate = (sResp && sResp.data && sResp.data.opening_stock_commencement_date) || null; } catch (_) {} var key = OPS.newIdempotencyKey("stock-opening"); var result = await JONE.dashboard.formModal({ title: "Record opening stock balance", submitText: "Record opening stock", wide: true, fields: [itemPicker(true), locationPicker(true), { name: "unit", label: "Quantity unit", type: "select", options: [{ value: "", label: "Use the item's base unit" }].concat(stockUnitOptions()), help: "The balance stays in the item's base unit. Select the unit you counted." }, { name: "quantity", label: "Opening quantity", type: "number", step: "0.0001", min: "0.0001", required: true }, { name: "conversion_factor", label: "Base units in one selected unit (if needed)", type: "number", step: "0.0001", min: "0.0001", help: "For a container, enter the actual quantity of base units it contains for this item. Never guess. Leave blank for the base unit." }, { name: "effective_date", label: "Opening stock effective date (optional)", type: "date", value: commDate || "", help: commDate ? ("Official commencement date: " + commDate + ". Earlier effective dates are rejected.") : "Optional accounting date. Administrators can set the official commencement date in Settings." }, { name: "unit_cost", label: "Purchase cost per ONE base unit (NGN, optional)", type: "number", step: "0.01", min: "0", help: "Leave blank to use the item's standard cost. This is not the selling price." }, { name: "notes", label: "Notes", type: "textarea", rows: 2 }], onSubmit: async function (values) { values = OPS.omitEmpty(values); values.idempotency_key = key; var response = await window.API.create("inventoryOpeningStock", values); return { message: (response && response.message) || "Opening stock recorded." }; } }); if (result) { JONE.ui.toast(result.message || "Opening stock recorded.", "success"); loadBalances(); } }
+      async function manageCategoryOrder() {
+        var body = document.createElement("div");
+        body.innerHTML = '<p class="caption">Loading configurable category order…</p>';
+        var footer = document.createElement("div");
+        footer.innerHTML = '<button class="btn btn-outline" type="button" data-cat-close>Close</button><button class="btn" type="button" data-cat-save>Save Order</button>';
+        JONE.ui.modal.open({ title: "Category Display Order", body: body, footer: footer, size: "modal-lg" });
+        footer.querySelector("[data-cat-close]").addEventListener("click", function () { JONE.ui.modal.close(); });
+        var rows = [];
+        function renderList() {
+          var tableRows = rows.map(function (c, i) {
+            return '<tr><td class="num">' + (i + 1) + '</td><td><strong>' + JONE.esc(c.name) + '</strong></td><td>' + JONE.esc(c.service_area || "BAR") + '</td><td><span class="badge">' + (c.is_active ? "Active" : "Inactive") + '</span></td><td><div class="row-actions"><button class="btn btn-sm btn-outline" type="button" data-cat-move="up" data-cat-idx="' + i + '"' + (i === 0 ? " disabled" : "") + '>↑</button><button class="btn btn-sm btn-outline" type="button" data-cat-move="down" data-cat-idx="' + i + '"' + (i === rows.length - 1 ? " disabled" : "") + '>↓</button></div></td></tr>';
+          }).join("");
+          body.innerHTML = '<p class="caption">Controls the display sequence for Bar Store, Stock at Hand category facets, Stock Catalog, and Valuation reports. Unconfigured categories appear alphabetically after these.</p>'
+            + '<div class="table-wrap table-sticky-wrap"><table class="table table-tight"><thead><tr><th>#</th><th>Category</th><th>Area</th><th>Status</th><th>Reorder</th></tr></thead><tbody>'
+            + (tableRows || '<tr><td colspan="5" class="caption">No categories configured yet.</td></tr>')
+            + '</tbody></table></div>'
+            + '<div style="display:flex;gap:.5rem;margin-top:.85rem;flex-wrap:wrap;align-items:end;">'
+            + '<div class="field" style="flex:1;min-width:180px;margin:0"><label class="field-label" for="inv-new-cat-name">Add category</label><input class="input" id="inv-new-cat-name" type="text" placeholder="e.g. Mocktails"></div>'
+            + '<div class="field" style="margin:0"><label class="field-label" for="inv-new-cat-area">Area</label><select class="select" id="inv-new-cat-area"><option value="BAR">Bar Store</option><option value="GENERAL">General Inventory</option><option value="KITCHEN">Kitchen</option><option value="MINIMART">Mini Mart</option></select></div>'
+            + '<button class="btn btn-sm btn-outline" type="button" data-cat-add>Add</button></div>'
+            + '<div class="notice error" data-cat-err hidden role="alert" style="margin-top:.6rem;"></div>';
+        }
+        try {
+          var res = await window.API.list("inventoryCategories");
+          rows = OPS.listItems(res) || [];
+          renderList();
+        } catch (err) {
+          body.innerHTML = '<div class="notice error" role="alert">' + JONE.esc((err && err.message) || "Could not load categories.") + '</div>';
+          return;
+        }
+        body.addEventListener("click", async function (event) {
+          var move = event.target.closest("[data-cat-move]");
+          if (move) {
+            var idx = Number(move.getAttribute("data-cat-idx"));
+            var swap = move.getAttribute("data-cat-move") === "up" ? idx - 1 : idx + 1;
+            if (idx < 0 || swap < 0 || swap >= rows.length) return;
+            var tmp = rows[idx]; rows[idx] = rows[swap]; rows[swap] = tmp;
+            renderList();
+            return;
+          }
+          if (event.target.closest("[data-cat-add]")) {
+            var nameEl = body.querySelector("#inv-new-cat-name");
+            var areaEl = body.querySelector("#inv-new-cat-area");
+            var errEl = body.querySelector("[data-cat-err]");
+            var name = nameEl ? nameEl.value.trim() : "";
+            if (!name) { errEl.textContent = "Enter a category name."; errEl.hidden = false; return; }
+            try {
+              var created = await window.API.create("inventoryCategories", { name: name, service_area: areaEl ? areaEl.value : "BAR", sort_order: rows.length + 1 });
+              rows.push(created.data || created);
+              renderList();
+            } catch (err) {
+              errEl.textContent = (err && err.message) || "Could not add category."; errEl.hidden = false;
+            }
+          }
+        });
+        var saveBtn = footer.querySelector("[data-cat-save]");
+        saveBtn.addEventListener("click", async function () {
+          if (!rows.length || saveBtn.disabled) return;
+          saveBtn.disabled = true;
+          try {
+            await window.API.post(window.APP_CONFIG.API_ENDPOINTS.inventoryCategoriesReorder, { ordered_ids: rows.map(function (c) { return Number(c.id); }) });
+            JONE.ui.toast("Category display order saved.", "success");
+            JONE.ui.modal.close();
+            loadBalances();
+            if (state.tab === "catalog") loadCatalogItems();
+          } catch (err) {
+            var errEl = body.querySelector("[data-cat-err]");
+            if (errEl) { errEl.textContent = (err && err.message) || "Could not save order."; errEl.hidden = false; }
+            saveBtn.disabled = false;
+          }
+        });
+      }
 
       async function returnStock() { var result = await JONE.dashboard.formModal({ title: "Record stock return to store", submitText: "Record return", wide: true, fields: [itemPicker(true), locationPicker(true), { name: "quantity", label: "Returned quantity", type: "number", step: "0.0001", required: true }, { name: "department", label: "Returning department", type: "select", required: true, options: departmentOptions() }, { name: "recipient", label: "Person returning it", type: "text", placeholder: "Who handed the stock back to the store" }, { name: "source_reference", label: "Issue reference (STM-…)", type: "text", placeholder: "STM-… of the issue it comes back from", help: "Cite the issue when unused stock or a reusable asset comes back. The ledger refuses a return larger than what was issued." }, { name: "notes", label: "Notes", type: "textarea", rows: 2 }], onSubmit: async function (values) { values = OPS.omitEmpty(values); values.idempotency_key = OPS.newIdempotencyKey("stock-return"); await window.API.create("inventoryReturns", values); return { message: "Stock return recorded." }; } }); if (result) { JONE.ui.toast("Stock return recorded.", "success"); loadBalances(); } }
       async function transferStockModal() { var fromPicker = OPS.searchPicker({ name: "from_location_id", label: "From location", required: true, resource: "inventoryLocations", params: { active: "true" }, placeholder: "Search source location", display: function (row) { return (row.code || "") + " · " + (row.name || ""); } }); var toPicker = OPS.searchPicker({ name: "to_location_id", label: "To non-kitchen location", required: true, resource: "inventoryLocations", params: { active: "true", kitchen: "false" }, placeholder: "Search destination location", display: function (row) { return (row.code || "") + " · " + (row.name || ""); } }); var result = await JONE.dashboard.formModal({ title: "Transfer stock between locations", submitText: "Transfer stock", wide: true, fields: [itemPicker(true), fromPicker, toPicker, { name: "quantity", label: "Quantity to transfer", type: "number", step: "0.0001", required: true }, { name: "notes", label: "Notes", type: "textarea", rows: 2 }], onSubmit: async function (values) { values = OPS.omitEmpty(values); values.idempotency_key = OPS.newIdempotencyKey("stock-transfer"); await window.API.create("inventoryTransfers", values); return { message: "Stock transfer recorded." }; } }); if (result) { JONE.ui.toast("Stock transfer recorded.", "success"); loadBalances(); } }
@@ -1172,7 +1245,7 @@
       async function retireRecipe(reference) { var confirmed = await JONE.ui.confirm({ title: "Retire recipe version?", message: "Future POS hand-offs will not use this recipe. Existing immutable hand-offs remain auditable.", confirmText: "Retire" }); if (!confirmed) return; try { await window.API.resourceAction("inventoryRecipes", reference, "retire", {}); JONE.ui.toast("Recipe retired.", "success"); loadRecipes(); } catch (err) { JONE.ui.toast((err && err.message) || "The recipe could not be retired.", "error"); } }
       function activate(tab) { state.tab = tab; document.querySelectorAll("[data-inv-panel]").forEach(function (panel) { panel.hidden = panel.getAttribute("data-inv-panel") !== tab; }); document.querySelectorAll("[data-inv-tab]").forEach(function (button) { var active = button.getAttribute("data-inv-tab") === tab; button.classList.toggle("is-active", active); button.classList.toggle("btn-outline", !active); button.setAttribute("aria-selected", active ? "true" : "false"); }); if (tab === "stock") loadBalances(); if (tab === "counts") loadCounts(); if (tab === "consumption") loadConsumption(); if (tab === "recipes") loadRecipes(); if (tab === "catalog") { loadCatalogItems(); loadCatalogLocations(); } if (tab === "ledger") { loadLedgerCategories().then(loadReceiptOptions); loadLedger(); } if (tab === "food-issues") loadFoodIssues(); if (tab === "manual-stock-out") loadStockIssuances("manual"); if (tab === "kitchen-issues") loadStockIssuances("kitchen"); if (tab === "units") loadConfiguredUnits().catch(function () { }); if (tab === "profitability") loadProfitability(); if (tab === "valuation") loadStockValuation(); }
       function openInventoryPanel() { var qs = new URLSearchParams(location.search); var urlStatus = qs.get("stock_status"), urlSearch = qs.get("search"); if (urlStatus) { var reorderSel = document.getElementById("inv-reorder"); if (reorderSel) reorderSel.value = urlStatus; } if (urlSearch) { var searchInput = document.getElementById("inv-stock-search"); if (searchInput) searchInput.value = urlSearch; } var requested = qs.get("panel") || location.hash.slice(1); var available = Array.from(document.querySelectorAll("[data-inv-panel]")).some(function (panel) { return panel.dataset.invPanel === requested; }); activate(available ? requested : "stock"); }
-      document.querySelectorAll("[data-inv-tab]").forEach(function (button) { button.addEventListener("click", function () { activate(button.getAttribute("data-inv-tab")); }); }); document.querySelectorAll("[data-inv-item]").forEach(function (button) { button.addEventListener("click", newItem); }); document.querySelectorAll("[data-inv-location]").forEach(function (button) { button.addEventListener("click", newLocation); }); document.querySelector("[data-inv-issue]").addEventListener("click", issueStock); document.querySelector("[data-inv-new-food-issue]").addEventListener("click", manualIngredientIssue); document.querySelector("[data-inv-new-stock-out]").addEventListener("click", function () { newStockIssuance("manual"); }); document.querySelector("[data-inv-new-kitchen-issue]").addEventListener("click", function () { newStockIssuance("kitchen"); }); document.querySelector("[data-inv-new-unit]").addEventListener("click", function () { unitModal(null); }); document.querySelector("[data-inv-unit-refresh]").addEventListener("click", function () { loadConfiguredUnits().catch(function () { }); }); document.querySelector("[data-inv-stock-out-refresh]").addEventListener("click", function () { loadStockIssuances("manual"); }); document.querySelector("[data-inv-kitchen-issue-refresh]").addEventListener("click", function () { loadStockIssuances("kitchen"); }); document.querySelector("[data-inv-unit-apply]").addEventListener("click", function () { loadConfiguredUnits().catch(function () { }); }); document.querySelector("[data-inv-stock-out-apply]").addEventListener("click", function () { loadStockIssuances("manual", 1); }); document.querySelector("[data-inv-kitchen-issue-apply]").addEventListener("click", function () { loadStockIssuances("kitchen", 1); }); document.getElementById("inv-unit-search").addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); loadConfiguredUnits().catch(function () { }); } }); document.getElementById("inv-stock-out-search").addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); loadStockIssuances("manual", 1); } }); document.getElementById("inv-kitchen-issue-search").addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); loadStockIssuances("kitchen", 1); } }); document.querySelector("[data-inv-opening]") && document.querySelector("[data-inv-opening]").addEventListener("click", openingStock); document.querySelector("[data-inv-return]") && document.querySelector("[data-inv-return]").addEventListener("click", returnStock); document.querySelector("[data-inv-transfer]") && document.querySelector("[data-inv-transfer]").addEventListener("click", transferStockModal); document.querySelector("[data-inv-consumption-process-all]") && document.querySelector("[data-inv-consumption-process-all]").addEventListener("click", processAllPendingConsumption); document.querySelector("[data-inv-stock-apply]").addEventListener("click", function () { loadBalances(1); }); balanceRows.addEventListener("click", function (event) { var button = event.target.closest("[data-inv-history]"); if (!button) return; var row = balanceCache[String(button.getAttribute("data-inv-history"))]; openStockHistory(row); });["inv-stock-category", "inv-stock-location"].forEach(function (id) { document.getElementById(id).addEventListener("change", function () { loadBalances(1); }); }); document.getElementById("inv-stock-location").addEventListener("change", function () { loadLedger(1); loadReceiptOptions(); }); document.getElementById("inv-reorder").addEventListener("change", function () { loadBalances(1); }); document.getElementById("inv-item-type").addEventListener("change", function () { loadBalances(1); });
+      document.querySelectorAll("[data-inv-tab]").forEach(function (button) { button.addEventListener("click", function () { activate(button.getAttribute("data-inv-tab")); }); }); document.querySelectorAll("[data-inv-item]").forEach(function (button) { button.addEventListener("click", newItem); }); document.querySelectorAll("[data-inv-categories]").forEach(function (button) { button.addEventListener("click", manageCategoryOrder); }); document.querySelectorAll("[data-inv-location]").forEach(function (button) { button.addEventListener("click", newLocation); }); document.querySelector("[data-inv-issue]").addEventListener("click", issueStock); document.querySelector("[data-inv-new-food-issue]").addEventListener("click", manualIngredientIssue); document.querySelector("[data-inv-new-stock-out]").addEventListener("click", function () { newStockIssuance("manual"); }); document.querySelector("[data-inv-new-kitchen-issue]").addEventListener("click", function () { newStockIssuance("kitchen"); }); document.querySelector("[data-inv-new-unit]").addEventListener("click", function () { unitModal(null); }); document.querySelector("[data-inv-unit-refresh]").addEventListener("click", function () { loadConfiguredUnits().catch(function () { }); }); document.querySelector("[data-inv-stock-out-refresh]").addEventListener("click", function () { loadStockIssuances("manual"); }); document.querySelector("[data-inv-kitchen-issue-refresh]").addEventListener("click", function () { loadStockIssuances("kitchen"); }); document.querySelector("[data-inv-unit-apply]").addEventListener("click", function () { loadConfiguredUnits().catch(function () { }); }); document.querySelector("[data-inv-stock-out-apply]").addEventListener("click", function () { loadStockIssuances("manual", 1); }); document.querySelector("[data-inv-kitchen-issue-apply]").addEventListener("click", function () { loadStockIssuances("kitchen", 1); }); document.getElementById("inv-unit-search").addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); loadConfiguredUnits().catch(function () { }); } }); document.getElementById("inv-stock-out-search").addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); loadStockIssuances("manual", 1); } }); document.getElementById("inv-kitchen-issue-search").addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); loadStockIssuances("kitchen", 1); } }); document.querySelector("[data-inv-opening]") && document.querySelector("[data-inv-opening]").addEventListener("click", openingStock); document.querySelector("[data-inv-return]") && document.querySelector("[data-inv-return]").addEventListener("click", returnStock); document.querySelector("[data-inv-transfer]") && document.querySelector("[data-inv-transfer]").addEventListener("click", transferStockModal); document.querySelector("[data-inv-consumption-process-all]") && document.querySelector("[data-inv-consumption-process-all]").addEventListener("click", processAllPendingConsumption); document.querySelector("[data-inv-stock-apply]").addEventListener("click", function () { loadBalances(1); }); balanceRows.addEventListener("click", function (event) { var button = event.target.closest("[data-inv-history]"); if (!button) return; var row = balanceCache[String(button.getAttribute("data-inv-history"))]; openStockHistory(row); });["inv-stock-category", "inv-stock-location"].forEach(function (id) { document.getElementById(id).addEventListener("change", function () { loadBalances(1); }); }); document.getElementById("inv-stock-location").addEventListener("change", function () { loadLedger(1); loadReceiptOptions(); }); document.getElementById("inv-reorder").addEventListener("change", function () { loadBalances(1); }); document.getElementById("inv-item-type").addEventListener("change", function () { loadBalances(1); });
       /* Batch 01: searching stock at hand re-renders only the balances table — no page reload, and the
          View + item-type filters stay applied. */
       (function () { var search = document.getElementById("inv-stock-search"); if (search) { search.addEventListener("input", JONE.debounce(function () { loadBalances(1); }, 320)); search.addEventListener("keydown", function (event) { if (event.key === "Enter") { event.preventDefault(); loadBalances(1); } }); } var reset = document.querySelector("[data-inv-stock-reset]"); if (reset) reset.addEventListener("click", function () { if (search) search.value = ""; document.getElementById("inv-stock-category").value = ""; document.getElementById("inv-stock-location").value = ""; document.getElementById("inv-reorder").value = ""; document.getElementById("inv-item-type").value = ""; loadBalances(1); }); document.querySelectorAll("[data-inv-replenish]").forEach(function (button) { button.addEventListener("click", function () { replenishStock(null); }); }); })();

@@ -719,6 +719,7 @@ class OpeningStockSerializer(serializers.Serializer):
     unit_cost = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True)
     unit = serializers.CharField(required=False, allow_blank=True, max_length=30)
     conversion_factor = serializers.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal("0.0001"), required=False, allow_null=True)
+    effective_date = serializers.DateField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True, max_length=500)
     idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=128)
 
@@ -1395,7 +1396,7 @@ class BarStoreOpenSessionSerializer(serializers.Serializer):
 class BarStoreCloseSessionSerializer(serializers.Serializer):
     class PhysicalCountSerializer(serializers.Serializer):
         item_id = serializers.IntegerField(min_value=1)
-        physical_quantity = serializers.DecimalField(max_digits=14, decimal_places=4)
+        physical_quantity = serializers.DecimalField(max_digits=14, decimal_places=4, min_value=Decimal("0"))
         reason = serializers.CharField(required=False, allow_blank=True, max_length=500)
         category = serializers.CharField(required=False, allow_blank=True, max_length=16)
 
@@ -1434,3 +1435,37 @@ class BarStoreCorrectionSerializer(serializers.Serializer):
     approved_by_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     notes = serializers.CharField(required=False, allow_blank=True, max_length=500)
     idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=128)
+
+
+class StockCategorySerializer(serializers.ModelSerializer):
+    """Configurable category display ordering for Inventory & Bar Store."""
+
+    class Meta:
+        from .models import StockCategory
+
+        model = StockCategory
+        fields = [
+            "id", "name", "normalized_name", "service_area",
+            "sort_order", "description", "is_active", "created_at", "updated_at",
+        ]
+        read_only_fields = ["id", "normalized_name", "created_at", "updated_at"]
+
+    def validate_name(self, value):
+        clean = " ".join(str(value or "").strip().split())
+        if not clean:
+            raise serializers.ValidationError("Category name is required.")
+        from .models import StockCategory
+
+        qs = StockCategory.objects.filter(normalized_name=clean.lower())
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError("A stock category with this name already exists.")
+        return clean
+
+
+class StockCategoryReorderSerializer(serializers.Serializer):
+    ordered_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1),
+        allow_empty=False,
+    )

@@ -1612,8 +1612,10 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
   function renderCategories(rows){
     if(!categoryBody)return;
     if(!rows.length){DATA.empty(categoryBody,"list","No menu categories","Create a category to start building the menu.",8);return;}
-    categoryBody.innerHTML=rows.map(function(row){
-      return '<tr><td><strong>'+JONE.esc(row.name)+'</strong></td><td>'+JONE.esc(row.slug)+'</td><td>'+JONE.esc(label(row.service_area))+'</td><td class="hide-sm">'+JONE.esc(row.description||"—")+'</td><td class="num">'+JONE.esc(row.sort_order)+'</td><td class="num">'+JONE.esc(row.item_count)+'</td><td><span class="badge">'+(row.is_active?"Active":"Inactive")+'</span></td><td><div class="pos-action-stack"><button class="btn btn-sm btn-outline" type="button" data-pos-edit-category="'+JONE.esc(row.id)+'">Edit</button></div></td></tr>';
+    categoryBody.innerHTML=rows.map(function(row,idx){
+      var upDisabled = idx === 0 ? " disabled" : "";
+      var downDisabled = idx === rows.length - 1 ? " disabled" : "";
+      return '<tr><td><strong>'+JONE.esc(row.name)+'</strong></td><td>'+JONE.esc(row.slug)+'</td><td>'+JONE.esc(label(row.service_area))+'</td><td class="hide-sm">'+JONE.esc(row.description||"—")+'</td><td class="num">'+JONE.esc(row.sort_order)+'</td><td class="num">'+JONE.esc(row.item_count)+'</td><td><span class="badge">'+(row.is_active?"Active":"Inactive")+'</span></td><td><div class="pos-action-stack"><button class="btn btn-sm btn-outline" type="button" title="Move category up" aria-label="Move '+JONE.esc(row.name)+' up" data-pos-move-category="up" data-pos-category-id="'+JONE.esc(row.id)+'"'+upDisabled+'>↑</button><button class="btn btn-sm btn-outline" type="button" title="Move category down" aria-label="Move '+JONE.esc(row.name)+' down" data-pos-move-category="down" data-pos-category-id="'+JONE.esc(row.id)+'"'+downDisabled+'>↓</button><button class="btn btn-sm btn-outline" type="button" data-pos-edit-category="'+JONE.esc(row.id)+'">Edit</button></div></td></tr>';
     }).join("");JONE.icons.inject(categoryBody);
   }
   function renderMenuItems(rows){
@@ -1752,7 +1754,25 @@ document.querySelector("[data-logout]")&&document.querySelector("[data-logout]")
   var returnsSearch=document.getElementById("pos-returns-search");
   if(returnsSearch)returnsSearch.addEventListener("input",debounce(function(){loadReturnable(true);}));
   if(categoryBody){
-    categoryBody.addEventListener("click",function(event){
+    categoryBody.addEventListener("click",async function(event){
+      var move=event.target.closest("[data-pos-move-category]");
+      if(move){
+        var id=String(move.getAttribute("data-pos-category-id")||"");
+        var dir=move.getAttribute("data-pos-move-category");
+        var list=(state.categories||[]).slice();
+        var idx=list.findIndex(function(item){return String(item.id)===id;});
+        var swapIdx=dir==="up"?idx-1:idx+1;
+        if(idx<0||swapIdx<0||swapIdx>=list.length)return;
+        var tmp=list[idx];list[idx]=list[swapIdx];list[swapIdx]=tmp;
+        try{
+          await window.API.post(window.APP_CONFIG.API_ENDPOINTS.posMenuCategoriesReorder,{ordered_ids:list.map(function(c){return Number(c.id);})});
+          JONE.ui.toast("Category order saved.","success");
+          await loadCategories(null,true);await loadMenuItems(null,true);state.menuArea=null;updateMode();
+        }catch(err){
+          JONE.ui.toast((err&&err.message)||"Category order could not be saved.","error");
+        }
+        return;
+      }
       var edit=event.target.closest("[data-pos-edit-category]");
       if(edit)editCategory(edit.getAttribute("data-pos-edit-category"));
     });

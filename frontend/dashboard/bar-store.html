@@ -24,15 +24,16 @@
 .bs-summary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:.75rem;padding:.75rem 1rem;border:1px solid var(--color-border,#d6d5d3);border-radius:.65rem;margin-bottom:1rem;background:var(--color-surface-alt,rgba(0,0,0,.02))}
 .bs-money{font-size:1.3rem}
 /* The bin-card table: the twelve paper-card headings, Item Name sticky left. */
-.bs-table-wrap{overflow-x:auto;max-width:100%}
+.bs-table-wrap{overflow:auto;max-width:100%;max-height:min(68vh,calc(100dvh - 15rem));min-height:180px;overscroll-behavior:contain}
 .bs-table{width:100%;min-width:1420px;border-collapse:separate;border-spacing:0}
 .bs-table th,.bs-table td{padding:.62rem .8rem;border-bottom:1px solid var(--color-border,#d6d5d3);text-align:left;vertical-align:top;white-space:nowrap}
-.bs-table thead th{font-size:.72rem;letter-spacing:.07em;text-transform:uppercase;opacity:.85;position:sticky;top:0;background:var(--color-surface,#fff);z-index:1}
+.bs-table thead th{font-size:.72rem;letter-spacing:.07em;text-transform:uppercase;opacity:.92;position:sticky;top:0;background:var(--color-surface,#fff);box-shadow:inset 0 -1px 0 var(--color-border,#d6d5d3);z-index:3}
 .bs-table .num{text-align:right;font-variant-numeric:tabular-nums}
 .bs-table .bs-sticky{position:sticky;left:0;background:var(--color-surface,#fff);z-index:2;border-right:1px solid var(--color-border,#d6d5d3);white-space:normal;min-width:190px}
-.bs-table thead .bs-sticky{z-index:3}
-.bs-table tbody tr:nth-child(even) td{background:var(--color-surface-alt,rgba(0,0,0,.025))}
-.bs-table tbody tr:nth-child(even) .bs-sticky{background:var(--color-surface-alt,rgba(0,0,0,.025))}
+.bs-table thead .bs-sticky{z-index:4}
+.bs-table tbody tr:nth-child(even) td{background:var(--color-surface-alt,#f6f6f5)}
+.bs-table tbody tr:nth-child(even) .bs-sticky{background:var(--color-surface-alt,#f6f6f5)}
+@media print{.bs-table-wrap{max-height:none;min-height:0;overflow:visible}.bs-table thead th,.bs-table .bs-sticky{position:static;box-shadow:none}}
 .bs-filters{display:flex;flex-wrap:wrap;gap:.65rem;align-items:end;margin-bottom:1rem}
 .bs-filters .field{margin:0;min-width:170px}
 .bs-filters .input,.bs-filters .select{min-height:42px}
@@ -65,7 +66,13 @@
   <div class="bs-filters">
     <div class="field" style="flex:1;min-width:220px">
       <label class="field-label" for="bs-search">Search</label>
-      <input class="input" id="bs-search" type="search" placeholder="Item name or code…">
+      <input class="input" id="bs-search" type="search" placeholder="Item name, code or category…">
+    </div>
+    <div class="field">
+      <label class="field-label" for="bs-category-filter">Category</label>
+      <select class="select" id="bs-category-filter">
+        <option value="">All categories (configured order)</option>
+      </select>
     </div>
     <button class="btn" id="bs-search-apply" type="button">Apply</button>
     <p class="text-muted" style="margin:0 0 .4rem 1rem">The twelve headings of the paper stock card, exactly as written: Item Name · Opening Stocks · New Stocks · Total Stocks · Quantity Sold · Unit Price · Amount Sold That Day · Complementary · Damage · Closing Stock · History · Edit.</p>

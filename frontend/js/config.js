@@ -316,6 +316,7 @@
     posMenu:             "/api/admin/pos/menu/",
     posBarcodeLookup:    "/api/admin/pos/menu/barcode-lookup/",
     posMenuCategories:   "/api/admin/pos/menu/categories/",
+    posMenuCategoriesReorder: "/api/admin/pos/menu/categories/reorder/",
     posMenuItems:        "/api/admin/pos/menu/items/",
     posMenuModifiers:    "/api/admin/pos/menu/modifiers/",
     posRestaurantTables: "/api/admin/pos/restaurant-tables/",
@@ -405,6 +406,9 @@
     /* Inventory and procurement (capability-gated server-side). */
     inventoryLocations:           "/api/admin/inventory/locations/",
     inventoryUnits:               "/api/admin/inventory/units/",
+    inventorySettings:            "/api/admin/inventory/settings/",
+    inventoryCategories:          "/api/admin/inventory/categories/",
+    inventoryCategoriesReorder:   "/api/admin/inventory/categories/reorder/",
     inventoryItems:               "/api/admin/inventory/items/",
     /* Task 03: one indexed lookup per USB HID scan. Read-only by design — the
        scan identifies the stock item, it never records a movement. */

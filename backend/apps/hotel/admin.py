@@ -12,6 +12,7 @@ class HotelSettingsAdmin(admin.ModelAdmin):
         ("Stay rules", {"fields": ("check_in_time", "check_out_time", "min_stay_nights", "max_stay_nights", "currency")}),
         ("Money rules", {"fields": ("service_fee", "deposit_percent")}),
         ("Booking rules", {"fields": ("pending_booking_minutes", "cancellation_deadline_hours", "cancellation_fee_percent")}),
+        ("Inventory & Bar Store", {"fields": ("opening_stock_commencement_date",)}),
     )
 
     def has_add_permission(self, request):

@@ -25,7 +25,7 @@ from apps.core.responses import success_response
 
 from .models import (
     GoodsReceipt, GoodsReceiptLine, PurchaseOrder, PurchaseOrderLine, StockBalance, StockBalanceAdjustment,
-    StockConsumptionRequest, StockCount, StockItem, StockLocation, StockMovement, StockRecipe,
+    StockCategory, StockConsumptionRequest, StockCount, StockItem, StockLocation, StockMovement, StockRecipe,
     StockIssueBatch, StockUnit, Supplier,
 )
 from .serializers import (
@@ -36,6 +36,7 @@ from .serializers import (
     PurchaseOrderDetailSerializer, PurchaseOrderListSerializer,
     PurchaseOrderPaymentInputSerializer, PurchaseOrderUpdateSerializer, ReturnStockSerializer,
     StockBalanceAdjustmentSerializer, StockBalanceAdjustSerializer, StockBalanceSerializer,
+    StockCategoryReorderSerializer, StockCategorySerializer,
     SupplierReferenceInputSerializer,
     StockConsumptionRequestSerializer, StockReplenishSerializer, ReorderContextSerializer,
     StockCountCreateSerializer, StockCountSerializer, StockCountSubmitSerializer, StockItemSerializer,
@@ -62,6 +63,7 @@ from .services.inventory_service import (
 )
 
 from .services.stock_history import annotate_stock_history
+from .services.category_ordering import category_order_expression, category_rank_map, category_sort_key
 from .services.stock_routing import (
     KITCHEN_ISSUE, LEGACY_KITCHEN, MANUAL_STOCK_OUT, kitchen_issue_query,
     legacy_kitchen_query, locations_with_role, manual_stock_out_query,
@@ -383,11 +385,19 @@ class StockItemListCreateView(StockRecordingMixin, APIView):
                 | Q(category__icontains=search) | Q(barcode__iexact=search)
             )
         ordering = self.ORDERINGS.get(request.query_params.get("ordering") or "")
-        if ordering: queryset = queryset.order_by(*ordering)
+        if ordering:
+            if request.query_params.get("ordering") == "category":
+                cat_expr, cat_norm = category_order_expression("category")
+                queryset = queryset.annotate(_cat_rank=cat_expr, _cat_norm=cat_norm).order_by("_cat_rank", "_cat_norm", "name", "pk")
+            else:
+                queryset = queryset.order_by(*ordering)
         elif search:
             queryset = queryset.annotate(
                 sku_match=Case(When(sku__iexact=search, then=Value(0)), default=Value(1), output_field=IntegerField())
             ).order_by("sku_match", "name", "pk")
+        else:
+            cat_expr, cat_norm = category_order_expression("category")
+            queryset = queryset.annotate(_cat_rank=cat_expr, _cat_norm=cat_norm).order_by("_cat_rank", "_cat_norm", "name", "pk")
         return _page(self, request, queryset, StockItemSerializer)
 
     def post(self, request):
@@ -537,6 +547,7 @@ class StockBalanceListView(APIView):
         "-sku": ("-item__sku", "location__code", "pk"),
         "name": ("item__name", "location__code", "pk"),
         "-name": ("-item__name", "location__code", "pk"),
+        "category": ("_cat_rank", "_cat_norm", "item__name", "location__code", "pk"),
         "location": ("location__code", "item__sku", "pk"),
         "quantity": ("quantity_on_hand", "item__sku", "pk"),
         "-quantity": ("-quantity_on_hand", "item__sku", "pk"),
@@ -645,13 +656,18 @@ class StockBalanceListView(APIView):
             )
 
         facets = queryset if needs_facets else None
-        ordering = self.ORDERINGS.get(params.get("ordering"), self.ORDERINGS["sku"])
+        ordering_key = params.get("ordering")
+        ordering = self.ORDERINGS.get(ordering_key, self.ORDERINGS["sku"])
         # Cumulative Stock-at-Hand columns (opening, general total, last
         # replenishment, last issue, total issued, balance, last updated) are
         # attached as correlated subqueries over the append-only movement
         # ledger: still ONE query for the page, no denormalised counters, and
         # nothing that can reset daily or on refresh.
-        ordered_qs = annotate_stock_history(queryset).order_by(*ordering)
+        ordered_qs = annotate_stock_history(queryset)
+        if ordering_key == "category":
+            cat_expr, cat_norm = category_order_expression("item__category")
+            ordered_qs = ordered_qs.annotate(_cat_rank=cat_expr, _cat_norm=cat_norm)
+        ordered_qs = ordered_qs.order_by(*ordering)
         if stock_status in ("OUT_OF_STOCK", "NEEDS_REORDER") and unstocked_items and default_loc is not None:
             virtual_balances = [
                 StockBalance(
@@ -680,8 +696,13 @@ class StockBalanceListView(APIView):
                 key = group["category_key"]
                 entry = categories.setdefault(key, {"key": key, "label": group["label"] or "Uncategorized", "units": []})
                 entry["units"].append({"unit": group["unit"], "quantity": str(group["quantity"].quantize(Decimal("0.0001")))})
+            rank_map = category_rank_map()
+            ordered_categories = sorted(
+                categories.values(),
+                key=lambda entry: category_sort_key(entry["label"] if entry["key"] else "", rank_map),
+            )
             response.data["data"] = {
-                "results": response.data["data"], "categories": list(categories.values()),
+                "results": response.data["data"], "categories": ordered_categories,
                 "locations": list(StockLocation.objects.order_by("name", "pk").values("id", "code", "name")),
                 "status_counts": status_counts,
             }
@@ -1181,6 +1202,22 @@ class StockOpeningView(StockRecordingMixin, APIView):
         location = StockLocation.objects.filter(pk=data["location_id"], is_active=True).first()
         if location is None: raise ValidationError({"location_id": "Choose an active stock location."})
         quantity, evidence = _opening_in_base_units(item, data)
+        from apps.hotel.models import HotelSettings
+
+        commencement_date = HotelSettings.get_settings().opening_stock_commencement_date
+        effective_date = data.get("effective_date")
+        if commencement_date is not None and effective_date is not None and effective_date < commencement_date:
+            raise ValidationError({
+                "effective_date": (
+                    f"Opening stock accounting commences on {commencement_date:%d %B %Y}. "
+                    f"Choose {commencement_date.isoformat()} or a later date."
+                )
+            })
+        metadata = dict(evidence or {})
+        if effective_date is not None:
+            metadata["effective_date"] = effective_date.isoformat()
+        if commencement_date is not None:
+            metadata["opening_stock_commencement_date"] = commencement_date.isoformat()
         raw_key = data.get("idempotency_key") or f"opening:{item.pk}:{location.pk}:{data['quantity']}"
         key = scoped_key(prefix="stock-opening", scope=f"staff:{request.user.pk}", raw_key=raw_key)
         existing = StockMovement.objects.filter(source_key=key).first()
@@ -1195,7 +1232,7 @@ class StockOpeningView(StockRecordingMixin, APIView):
                 raise ValidationError({"item_id": "An opening balance already exists for this item and location. Use a receipt or an approved adjustment instead."})
             movement, created = record_opening_stock(
                 item=item, location=location, quantity=quantity, actor=request.user,
-                source_key=key, unit_cost=data.get("unit_cost"), notes=data.get("notes", ""), metadata=evidence,
+                source_key=key, unit_cost=data.get("unit_cost"), notes=data.get("notes", ""), metadata=metadata,
             )
         return success_response(
             StockMovementSerializer(StockMovement.objects.select_related("item", "location", "actor").get(pk=movement.pk)).data,
@@ -1919,3 +1956,122 @@ class ProductProfitabilityFiltersView(APIView):
 
     def get(self, request):
         return success_response(projection_filter_choices())
+
+
+@extend_schema(tags=["Admin · Inventory"], summary="Read-only inventory settings (commencement date)")
+class InventorySettingsView(APIView):
+    permission_classes = [HasCapability]
+    required_capabilities = ("inventory.manage", "bar_store.view")
+    require_any_capability = True
+
+    def get(self, request):
+        from apps.hotel.models import HotelSettings
+
+        settings_obj = HotelSettings.get_settings()
+        return success_response({
+            "opening_stock_commencement_date": (
+                settings_obj.opening_stock_commencement_date.isoformat()
+                if settings_obj.opening_stock_commencement_date else None
+            ),
+            "timezone": getattr(__import__("django.conf", fromlist=["settings"]).settings, "TIME_ZONE", "Africa/Lagos"),
+        })
+
+
+@extend_schema(tags=["Admin · Inventory"], summary="List or create configurable stock categories")
+class StockCategoryListCreateView(APIView):
+    permission_classes = [HasCapability]
+    required_capabilities = ("inventory.manage", "bar_store.view")
+    require_any_capability = True
+
+    def get(self, request):
+        qs = StockCategory.objects.all()
+        if request.query_params.get("active") == "true":
+            qs = qs.filter(is_active=True)
+        if area := str(request.query_params.get("service_area") or "").strip().upper():
+            qs = qs.filter(service_area=area)
+        qs = qs.order_by("sort_order", "name", "pk")
+        return success_response(StockCategorySerializer(qs, many=True).data)
+
+    def post(self, request):
+        from apps.accounts.capabilities import has_capability
+        from rest_framework.exceptions import PermissionDenied
+
+        if not has_capability(request.user, "inventory.manage"):
+            raise PermissionDenied("You do not have permission to manage stock categories.")
+        serializer = StockCategorySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        category = serializer.save()
+        log_action(
+            actor=request.user, action="inventory.category.created", instance=category, request=request,
+            summary=f"Created stock category {category.name} (order {category.sort_order})",
+            changes={"name": category.name, "sort_order": category.sort_order, "service_area": category.service_area},
+        )
+        return success_response(
+            StockCategorySerializer(category).data,
+            message="Stock category created.",
+            status=status.HTTP_201_CREATED,
+        )
+
+
+@extend_schema(tags=["Admin · Inventory"], summary="Update a configurable stock category")
+class StockCategoryDetailView(APIView):
+    permission_classes = [HasCapability]
+    required_capability = "inventory.manage"
+
+    def get(self, request, pk):
+        category = StockCategory.objects.filter(pk=pk).first()
+        if category is None:
+            raise NotFound("Stock category not found.")
+        return success_response(StockCategorySerializer(category).data)
+
+    def patch(self, request, pk):
+        category = StockCategory.objects.filter(pk=pk).first()
+        if category is None:
+            raise NotFound("Stock category not found.")
+        serializer = StockCategorySerializer(category, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save()
+        log_action(
+            actor=request.user, action="inventory.category.updated", instance=updated, request=request,
+            summary=f"Updated stock category {updated.name} (order {updated.sort_order})",
+            changes={"name": updated.name, "sort_order": updated.sort_order, "is_active": updated.is_active},
+        )
+        return success_response(StockCategorySerializer(updated).data, message="Stock category updated.")
+
+
+@extend_schema(tags=["Admin · Inventory"], summary="Persist custom display order for stock categories")
+class StockCategoryReorderView(APIView):
+    permission_classes = [HasCapability]
+    required_capability = "inventory.manage"
+
+    @transaction.atomic
+    def post(self, request):
+        serializer = StockCategoryReorderSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        ordered_ids = serializer.validated_data["ordered_ids"]
+        unique_ids = list(dict.fromkeys(ordered_ids))
+        existing = {row.pk: row for row in StockCategory.objects.select_for_update().filter(pk__in=unique_ids)}
+        missing = [pk for pk in unique_ids if pk not in existing]
+        if missing:
+            raise ValidationError({"ordered_ids": f"Unknown category id(s): {missing}."})
+        for idx, pk in enumerate(unique_ids, start=1):
+            cat = existing[pk]
+            if cat.sort_order != idx:
+                cat.sort_order = idx
+                cat.save(update_fields=["sort_order", "updated_at"])
+        # Push any categories not listed strictly after the explicitly ordered set.
+        remaining = list(StockCategory.objects.select_for_update().exclude(pk__in=unique_ids).order_by("sort_order", "name", "pk"))
+        offset = len(unique_ids) + 1
+        for i, cat in enumerate(remaining):
+            new_order = offset + i
+            if cat.sort_order != new_order:
+                cat.sort_order = new_order
+                cat.save(update_fields=["sort_order", "updated_at"])
+        log_action(
+            actor=request.user, action="inventory.categories.reordered", request=request,
+            summary=f"Reordered {len(unique_ids)} stock categories",
+            changes={"ordered_ids": unique_ids},
+        )
+        ordered = StockCategory.objects.all().order_by("sort_order", "name", "pk")
+        return success_response(StockCategorySerializer(ordered, many=True).data, message="Category order saved.")
+

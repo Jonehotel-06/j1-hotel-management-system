@@ -244,6 +244,7 @@
         <div class="panel-head">
           <h2>Account Access, Credential Delivery &amp; Permission Overrides</h2>
           <div class="panel-actions">
+            <button class="btn btn-sm" type="button" id="sp-btn-duty-preset">Assign Combined Duty</button>
             <button class="btn btn-sm btn-outline" type="button" id="sp-btn-override-perm">Add Capability Override</button>
           </div>
         </div>
@@ -541,17 +542,29 @@ document.querySelector("[data-logout]") && document.querySelector("[data-logout]
     }
 
     var ap = d.account_permissions || {};
-    var capsHtml = (ap.effective_capabilities || []).map(function(c){ return '<span class="badge" style="margin:0.15rem;">' + JONE.esc(c) + '</span>'; }).join(" ");
+    var viewerIsAdmin = !!(window.Auth && window.Auth.hasRole && window.Auth.hasRole("admin"));
+    var presetBtnEl = document.getElementById("sp-btn-duty-preset");
+    var overrideBtnEl = document.getElementById("sp-btn-override-perm");
+    if (presetBtnEl) presetBtnEl.hidden = !viewerIsAdmin;
+    if (overrideBtnEl) overrideBtnEl.hidden = !viewerIsAdmin;
+    var capsList = ap.effective_capabilities || [];
+    var hasAcctDuty = capsList.indexOf("reports.financial.view") !== -1 && (capsList.indexOf("payment.read") !== -1 || capsList.indexOf("expense.manage") !== -1);
+    var hasStoreDuty = capsList.indexOf("inventory.manage") !== -1 && capsList.indexOf("inventory.record") !== -1;
+    var combinedBadges = [];
+    if (String(ap.role || "").toUpperCase() !== "ACCOUNTANT" && hasAcctDuty) combinedBadges.push("Accountant duties");
+    if (String(ap.role || "").toUpperCase() !== "STOREKEEPER" && hasStoreDuty) combinedBadges.push("Store Keeper duties");
+    var capsHtml = capsList.map(function(c){ return '<span class="badge" style="margin:0.15rem;">' + JONE.esc(c) + '</span>'; }).join(" ");
     document.getElementById("sp-permissions-body").innerHTML =
       kvGrid([
         ["Login Email", ap.email],
         ["Employee Code", ap.employee_code],
         ["Assigned Role", ap.role_label + " (" + ap.role + ")"],
+        ["Additional Combined Duties", combinedBadges.length ? combinedBadges.join(", ") : "None (single primary role)"],
         ["Account Active", ap.is_active ? "Yes" : "No"],
         ["Must Change Password on Next Login", ap.must_change_password ? "Yes" : "No"],
         ["Credential Delivery Status", ap.credential_delivery_status]
       ]) +
-      '<div style="margin-top:1rem;"><strong>Effective Capabilities (' + ((ap.effective_capabilities || []).length) + ')</strong><div style="margin-top:0.5rem;">' + (capsHtml || '<span class="muted">None</span>') + '</div></div>';
+      '<div style="margin-top:1rem;"><strong>Effective Capabilities (' + capsList.length + ')</strong><div style="margin-top:0.5rem;">' + (capsHtml || '<span class="muted">None</span>') + '</div></div>';
 
     var audRows = document.getElementById("sp-audit-rows");
     var audList = d.activity_audit || [];
@@ -889,12 +902,43 @@ document.querySelector("[data-logout]") && document.querySelector("[data-logout]
     loadFullProfile();
   });
 
+  document.getElementById("sp-btn-duty-preset").addEventListener("click", async function(){
+    await JONE.dashboard.formModal({
+      title: "Assign Combined Operational Duty (Admin Only)",
+      submitText: "Apply Duty Preset",
+      fields: [
+        { name: "duty_preset", label: "Combined duty preset", type: "select", required: true, options: [
+          { value: "ACCOUNTANT", label: "Add Accountant duties (keeps primary role, e.g. Storekeeper + Accountant)" },
+          { value: "STOREKEEPER", label: "Add Store Keeper duties (keeps primary role, e.g. Accountant + Storekeeper)" },
+          { value: "STOREKEEPER_ACCOUNTANT", label: "Full Storekeeper + Accountant combined preset" },
+          { value: "CLEAR_OVERRIDES", label: "Clear all per-user overrides (restore primary role defaults)" }
+        ], help: "Applies explicit, audited per-user capability overrides. Sensitive approvals remain strictly separated." },
+        { name: "reason", label: "Audit Reason", type: "text", required: true, value: "Authorized combined Storekeeper and Accountant duties" }
+      ],
+      onSubmit: async function(vals){
+        var ep = window.APP_CONFIG.API_ENDPOINTS.users + encodeURIComponent(userId) + "/permissions/";
+        await window.API.post(ep, vals);
+        JONE.ui.toast("Combined duty preset applied.", "success");
+        loadFullProfile();
+      }
+    });
+  });
+
   document.getElementById("sp-btn-override-perm").addEventListener("click", async function(){
+    var capOptions = [];
+    try {
+      var matrixRes = await window.API.get(window.APP_CONFIG.API_ENDPOINTS.permissionsMatrix);
+      var matrixCaps = (matrixRes && matrixRes.data && matrixRes.data.capabilities) || [];
+      capOptions = matrixCaps.map(function(c){ return { value: c.code, label: c.code + " — " + (c.name || c.module || "") }; });
+    } catch (_) {}
+    var codeField = capOptions.length
+      ? { name: "capability_code", label: "Capability", type: "select", required: true, options: capOptions }
+      : { name: "capability_code", label: "Capability Code (e.g. inventory.manage, payroll.view)", type: "text", required: true };
     await JONE.dashboard.formModal({
       title: "Per-User Capability Override (Admin Only)",
       submitText: "Apply Override",
       fields: [
-        { name: "capability_code", label: "Capability Code (e.g. inventory.manage, payroll.view)", type: "text", required: true },
+        codeField,
         { name: "effect", label: "Override Effect", type: "select", required: true, options: [
           { value: "GRANT", label: "Grant capability" },
           { value: "REVOKE", label: "Revoke capability" },
