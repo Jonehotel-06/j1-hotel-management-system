@@ -29,6 +29,19 @@
     permissions: { can_view: true, can_operate: false, can_approve: false },
     loading: false,
     sessionLoadToken: 0,
+    // Exactly one stock-account request may be in flight. A second click on
+    // Refresh, a focus event and the 15 s auto-refresh used to start
+    // ADDITIONAL full stock-account reads on top of the first, so the whole
+    // page could be waiting on three concurrent copies of the same expensive
+    // query. Superseding the previous request keeps the server and the phone
+    // working on one read.
+    loadController: null,
+    // Distinguishes "the status call failed" from "the stock account call
+    // failed" so the banner can stop showing "Loading…" forever.
+    statusError: null,
+    failureCount: 0,
+    lastRefreshAt: 0,
+    lastLoadedAt: 0,
   };
 
   /* ------------------------------------------------------------------ */
@@ -79,38 +92,239 @@
   /* Loading                                                             */
   /* ------------------------------------------------------------------ */
 
+  /* The stock-account notice area.
+
+     Errors used to be written INTO the bin-card table body. That table is
+     1 420 px wide by design (twelve paper columns, Item Name sticky), so on a
+     phone the failure message was clipped to the first few words and the
+     "Try again" button sat off-screen to the right. The notice now renders in
+     its own block above the table, which is readable at every width; the
+     table body falls back to that role only if a page ships without the
+     container (so the script tolerates an older bar-store.html). */
+  function stateHost() {
+    return $("#bs-state") || $("#bs-rows");
+  }
+
+  function isTableBody(el) {
+    return !!(el && String(el.tagName || "").toUpperCase() === "TBODY");
+  }
+
+  function clearNotice() {
+    const host = stateHost();
+    if (!host) return;
+    host.innerHTML = "";
+    host.hidden = true;
+  }
+
+  function showNotice(kind, title, detail, onRetry) {
+    const host = stateHost();
+    if (!host) return;
+    host.hidden = false;
+    const colspan = isTableBody(host) ? 12 : 0;
+    if (kind === "error") {
+      DATA.error(host, title, detail, colspan, !!onRetry, onRetry || null);
+      return;
+    }
+    if (kind === "empty") {
+      DATA.empty(host, "inbox", title, detail, colspan);
+      return;
+    }
+    host.innerHTML = '<div class="notice ' + (kind === "warning" ? "warning" : "info") + '" role="status">' +
+      "<strong>" + esc(title) + "</strong><br><span class=\"caption\">" + esc(detail) + "</span>" +
+      (typeof onRetry === "function"
+        ? '<br><button class="btn btn-sm btn-outline" type="button" data-notice-retry style="margin-top:0.5rem;">Try again</button>'
+        : "") +
+      "</div>";
+    const retryBtn = host.querySelector("[data-notice-retry]");
+    if (retryBtn && typeof onRetry === "function") retryBtn.addEventListener("click", onRetry);
+  }
+
+  /* Turn one API failure into the honest reason a member of staff can act on.
+     A slow server, an expired sign-in, a missing permission, a lost
+     connection and a genuine backend exception are different problems and
+     must never all be reported as "it took too long". */
+  function describeLoadError(err) {
+    const kind = (err && err.kind) || "http";
+    const status = err && err.status ? Number(err.status) : 0;
+    const trace = (err && err.requestId) ? " Reference: " + String(err.requestId) + "." : "";
+    const serverMessage = (err && err.message) || "";
+    if (kind === "timeout") {
+      return {
+        title: "The stock account took too long to load",
+        detail: "The server did not finish building this stock account before the browser stopped waiting. " +
+          "No stock, sale or closing figure was changed. Please press Try again — if this repeats, the " +
+          "server or database is overloaded and an administrator must be told." + trace,
+        retryable: true,
+      };
+    }
+    if (kind === "offline") {
+      return {
+        title: "You are offline",
+        detail: "The device has no internet connection, so the stock account could not be read. " +
+          "Reconnect and press Try again — nothing has been lost." + trace,
+        retryable: true,
+      };
+    }
+    if (kind === "network") {
+      return {
+        title: "The stock account could not be reached",
+        detail: "The request never got a reply from the server (connection dropped or blocked). " +
+          "Check the connection and press Try again." + trace,
+        retryable: true,
+      };
+    }
+    if (status === 401) {
+      return {
+        title: "Your sign-in has expired",
+        detail: "The server rejected the session. Sign in again and reopen the Bar Store — " +
+          "no stock account data was changed." + trace,
+        retryable: false,
+      };
+    }
+    if (status === 403) {
+      return {
+        title: "You are not allowed to see this stock account",
+        detail: "Your account does not hold the Bar Store view permission. Ask a manager to grant it." + trace,
+        retryable: false,
+      };
+    }
+    if (status === 404) {
+      return {
+        title: "This stock account was not found",
+        detail: "The stock account may have been moved. Use Refresh to pick up the current account." + trace,
+        retryable: true,
+      };
+    }
+    if (status === 429) {
+      return {
+        title: "Too many requests",
+        detail: "The server is asking staff to slow down. Wait a few seconds, then press Try again." + trace,
+        retryable: true,
+      };
+    }
+    if (status >= 500) {
+      return {
+        title: "The server failed while building the stock account",
+        detail: "The backend reported an error (HTTP " + status + "), not a slow connection. " +
+          (serverMessage ? serverMessage.replace(/\s*$/, "") + ". " : "") +
+          "Quote this reference to an administrator." + trace,
+        retryable: true,
+      };
+    }
+    if (kind === "parse") {
+      return {
+        title: "The server reply could not be read",
+        detail: "A reply arrived but it was not the expected stock-account data. Please retry." + trace,
+        retryable: true,
+      };
+    }
+    return {
+      title: "The stock account could not be loaded",
+      detail: (serverMessage || "The server refused the request.") + trace,
+      retryable: true,
+    };
+  }
+
+  function setRefreshBusy(busy) {
+    ["#bs-today"].forEach(function (selector) {
+      const btn = $(selector);
+      if (!btn) return;
+      btn.disabled = !!busy;
+      btn.setAttribute("aria-busy", busy ? "true" : "false");
+    });
+  }
+
   async function loadStatus() {
     try {
       const response = await window.API.list("barStoreStatus");
       state.status = (response && response.data) || null;
       state.permissions = (state.status && state.status.permissions) || state.permissions;
+      state.statusError = null;
+      return true;
     } catch (err) {
-      JONE.ui.toast((err && err.message) || "The Bar Store status could not be loaded.", "error");
-      return;
+      state.statusError = err || new Error("status unavailable");
+      // The banner used to stay on "Loading…" for ever after a failed status
+      // call, which reads exactly like a page that is still trying.
+      renderBanner();
+      JONE.ui.toast(
+        (err && err.message) ||
+          "The Bar Store status could not be loaded — the stock session could not be identified.",
+        "error"
+      );
+      return false;
     }
   }
 
   async function loadSession(reference, opts) {
     const tbody = $("#bs-rows");
+    const quiet = !!(opts && opts.quiet);
+    if (!reference) return null;
+
+    // Supersede whatever is already running: the newest request wins and the
+    // older one is cancelled (its answer would be stale anyway).
+    if (state.loadController) {
+      try { state.loadController.abort(); } catch (_) { /* nothing to abort */ }
+      state.loadController = null;
+    }
+    const controller = (typeof window.AbortController === "function") ? new window.AbortController() : null;
+    state.loadController = controller;
     const requestToken = ++state.sessionLoadToken;
-    if (tbody && !(opts && opts.quiet)) DATA.loading(tbody);
+    state.loading = true;
+    setRefreshBusy(true);
+    if (!quiet) {
+      clearNotice();
+      if (tbody) DATA.loading(tbody);
+    }
     try {
-      const response = await window.API.barStoreSessionDetail(reference, {
-        search: ($("#bs-search") && $("#bs-search").value.trim()) || "",
-      });
-      if (requestToken !== state.sessionLoadToken) return;
+      const searchInput = $("#bs-search");
+      const requestOpts = controller ? { signal: controller.signal } : {};
+      const response = await window.API.barStoreSessionDetail(
+        reference,
+        { search: (searchInput && searchInput.value.trim()) || "" },
+        requestOpts
+      );
+      if (requestToken !== state.sessionLoadToken) return null;
       const payload = (response && response.data) || {};
       state.session = payload.session || null;
       state.rows = payload.rows || [];
       state.summary = payload.summary || null;
+      state.failureCount = 0;
+      state.lastLoadedAt = new Date().toISOString();
+      clearNotice();
       renderAll();
+      return payload;
     } catch (err) {
-      if (requestToken !== state.sessionLoadToken) return;
-      if (tbody) {
-        DATA.error(tbody, "The stock account could not be loaded",
-          (err && err.message) || "Please try again in a moment.", 12);
+      if (requestToken !== state.sessionLoadToken) return null;
+      // Our own supersede/cancel is not a failure and must never be shown.
+      if (err && err.kind === "abort") return null;
+      state.failureCount += 1;
+      const info = describeLoadError(err);
+      const retry = function () { loadSession(reference); };
+      if (quiet && state.rows.length) {
+        // Keep the figures already on screen, but say plainly that they are
+        // no longer live. Wiping a usable stock card on a transient blip is
+        // how staff end up unable to count stock at all.
+        showNotice(
+          "warning",
+          "Live refresh failed — showing the figures loaded at " +
+            when(state.lastLoadedAt, true) + ".",
+          info.title + ". " + info.detail,
+          retry
+        );
       } else {
-        JONE.ui.toast((err && err.message) || "The stock account could not be loaded.", "error");
+        if (tbody) tbody.innerHTML = "";
+        showNotice("error", info.title, info.detail, info.retryable ? retry : null);
+      }
+      renderBanner();
+      return null;
+    } finally {
+      if (requestToken === state.sessionLoadToken) {
+        state.loading = false;
+        state.loadController = null;
+        setRefreshBusy(false);
+        // Re-render the banner AFTER the loading flag drops, so a failed load
+        // can never be left displaying "Loading…" for ever.
+        if (state.failureCount > 0) renderBanner();
       }
     }
   }
@@ -127,7 +341,16 @@
   }
 
   async function refresh() {
-    await loadStatus();
+    state.lastRefreshAt = Date.now();
+    const statusOk = await loadStatus();
+    if (!statusOk && !state.status) {
+      // Without the status we cannot know which session to show. Say so
+      // instead of leaving the page on a permanent skeleton.
+      if ($("#bs-rows")) $("#bs-rows").innerHTML = "";
+      const info = describeLoadError(state.statusError);
+      showNotice("error", info.title, info.detail, info.retryable ? refresh : null);
+      return;
+    }
     const s = state.status;
     if (s && s.active_session) {
       await loadSession(s.active_session.reference);
@@ -137,7 +360,14 @@
       state.session = null;
       state.rows = [];
       state.summary = null;
+      const tbody = $("#bs-rows");
+      if (tbody) tbody.innerHTML = "";
       renderAll();
+      showNotice(
+        "empty",
+        "No stock account yet",
+        "Open the first stock account to start the daily bin card."
+      );
     }
   }
 
@@ -147,10 +377,18 @@
   function startAutoRefresh() {
     if (autoRefreshTimer !== null) return;
     const refreshVisibleSession = async function () {
-      if (autoRefreshInFlight || document.visibilityState === "hidden") return;
+      if (autoRefreshInFlight || state.loading) return;
+      if (document.visibilityState === "hidden") return;
+      // A tab regaining focus fires BOTH visibilitychange and focus; without
+      // this guard the page issued two full stock-account reads back to back.
+      if (Date.now() - state.lastRefreshAt < 2500) return;
+      // Never hammer a server that is already failing; a manual Refresh (or a
+      // successful load) resets the counter.
+      if (state.failureCount >= 3) return;
       const current = activeSession();
       if (!current) return;
       autoRefreshInFlight = true;
+      state.lastRefreshAt = Date.now();
       try {
         await loadSession(current.reference, { quiet: true });
       } finally {
@@ -180,7 +418,27 @@
       (status.latest_session && status.latest_session.reference) || "";
     const viewingOlder = !!(s && currentRef && s.reference !== currentRef);
     let html = "";
-    if (!s) {
+    if (!state.status && state.statusError) {
+      // The status call itself failed: never leave this pill on "Loading…"
+      // (that is indistinguishable from a page that is still trying).
+      html += '<span class="bs-pill bs-pill-idle">STATUS UNAVAILABLE</span>';
+      html += '<span><span class="caption">The stock session could not be identified — ' +
+        esc((state.statusError && state.statusError.message) || "the server did not answer") +
+        '. Press Refresh to try again.</span></span>';
+    } else if (!state.status && state.loading) {
+      html += '<span class="bs-pill bs-pill-idle">Loading…</span>';
+      html += '<span><span class="caption">Reading the current Bar Store stock session…</span></span>';
+    } else if (!s && currentRef) {
+      // The session EXISTS (the status call named it) but its figures did not
+      // load. Saying "no stock account yet" here is a lie that used to be
+      // shown while the table held an error, so state the real position.
+      html += '<span class="bs-pill bs-pill-idle">' +
+        (state.loading ? "Loading…" : "ACCOUNT NOT LOADED") + "</span>";
+      html += '<span><span class="caption">' + (state.loading
+        ? "Reading the stock account…"
+        : "The stock account exists but its figures could not be loaded. Press Refresh (or Try again) — no stock figure was changed.") +
+        "</span></span>";
+    } else if (!s) {
       html += '<span class="bs-pill bs-pill-idle">No stock account yet</span>';
       html += '<span><span class="caption">Open the first stock account for ' + esc(locName) +
         " to start the daily bin card.</span>" +
@@ -241,8 +499,16 @@
       ? state.rows.filter(function (r) { return String(r.category || "").trim().toLowerCase() === catFilter; })
       : state.rows;
     if (!rows.length) {
-      DATA.empty(tbody, "inbox", catFilter ? "No stock items in this category" : "No stock items on this page yet",
-        catFilter ? "Choose another category or clear the filter." : "Items appear as stock arrives, is sold, is given out or is damaged.", 12);
+      // Empty states live in the notice block, not inside the 1 420 px wide
+      // bin-card table (where a phone clipped them to the first few words).
+      tbody.innerHTML = "";
+      showNotice(
+        "empty",
+        catFilter ? "No stock items in this category" : "No stock items on this page yet",
+        catFilter
+          ? "Choose another category or clear the filter."
+          : "Items appear as stock arrives, is sold, is given out or is damaged."
+      );
       return;
     }
     const open = sessionOpen();
@@ -846,8 +1112,9 @@
         "</tr>";
       }).join("");
     } catch (err) {
-      DATA.error(tbody, "The stock accounts could not be loaded",
-        (err && err.message) || "Please try again in a moment.", 6);
+      const info = describeLoadError(err);
+      // Try again re-reads this list in place — never a full page reload.
+      DATA.error(tbody, info.title, info.detail, 6, true, function () { loadSessions(); });
     }
   }
 

@@ -1150,12 +1150,26 @@ def session_financial_summary(*, session, end_at=None):
 
 
 def _session_movement_rows(session):
+    """Every ledger movement at this store inside the session's window.
+
+    Only the columns the bin card actually aggregates are selected, and the
+    stock item is NOT joined here: the caller resolves every item in one
+    catalogue query instead (a per-row join/relationship walk was the source
+    of the page's hundreds of round trips). The window predicate is served by
+    ``inv_movement_loc_occurred_idx`` (inventory migration 0023).
+    """
     start, end = _window_bounds(session)
     return (
         StockMovement.objects.filter(
             location=session.location, occurred_at__gte=start, occurred_at__lt=end,
         )
-        .select_related("item")
+        .only(
+            # ``reference`` is read for a mid-session OPENING movement, so it
+            # must be selected here — omitting it made Django reload the row
+            # once per newly-opened item (a deferred-field N+1).
+            "id", "reference", "type", "quantity_delta", "source_key",
+            "source_reference", "metadata", "item_id",
+        )
         .order_by("occurred_at", "pk")
     )
 
@@ -1217,7 +1231,109 @@ def _sales_amount_for(session, item: StockItem, consumption_movements):
     return ((qty * price).quantize(MONEY, rounding=ROUND_HALF_UP)) if price is not None else Decimal("0.00")
 
 
-def session_rows(*, session, search: str = "", count_results=None):
+#: Chunk size for the ``IN (...)`` lookups below. One very long stock-session
+#: window must never build an unbounded SQL statement, and MySQL/PostgreSQL
+#: both plan a bounded list better than a five-figure one.
+_ORDER_REF_CHUNK = 500
+
+
+def _items_by_id(item_ids):
+    """Every stock item one bin-card page needs — in ONE query.
+
+    The page used to re-query ``StockItem`` once per rendered row (once per
+    item, plus one more inside the revenue helper), which is what turned a
+    single stock-account load into hundreds of round trips against the
+    production database. ``direct_sale_menu_item`` is joined here because the
+    applicable unit price and the POS revenue roll-up both need it.
+    """
+    ids = {int(pk) for pk in item_ids if pk is not None}
+    if not ids:
+        return {}
+    return {
+        item.pk: item
+        for item in StockItem.objects.filter(pk__in=sorted(ids)).select_related(
+            "direct_sale_menu_item"
+        )
+    }
+
+
+def _sales_amounts_for_rows(rows):
+    """Amount Sold That Day for EVERY row, from the real POS transaction lines.
+
+    One query per 500 referenced POS orders for the whole page, instead of the
+    previous "one PosOrder query (plus its line prefetch) per item" — with a
+    full bar catalogue that alone was several hundred queries.
+
+    The figures are unchanged: for each item the amount is the sum of the
+    ``line_total`` of the transaction lines that sold THAT item's linked menu
+    product, across the POS orders this session's consumption movements name.
+    When those lines cannot be recovered the applicable unit price × quantity
+    is used, exactly as before (never a fabricated price).
+    """
+    from apps.pos.models import PosOrderLine
+
+    refs_by_item: dict[int, set[str]] = {}
+    qty_by_item: dict[int, Decimal] = {}
+    menu_by_item: dict[int, int | None] = {}
+    all_refs: set[str] = set()
+    for row in rows:
+        movements = row.get("_consumption") or []
+        if not movements:
+            continue
+        refs: set[str] = set()
+        quantity = Decimal("0.0000")
+        for movement in movements:
+            meta = movement.metadata or {}
+            ref = str(meta.get("pos_order") or movement.source_reference or "").strip()
+            if ref:
+                refs.add(ref)
+            quantity += -Decimal(movement.quantity_delta)
+        item_id = row["item_id"]
+        refs_by_item[item_id] = refs
+        qty_by_item[item_id] = quantity
+        menu_by_item[item_id] = row.get("_menu_item_id")
+        all_refs |= refs
+
+    wanted_menu_ids = {menu_id for menu_id in menu_by_item.values() if menu_id is not None}
+    line_totals: dict[tuple[str, int], Decimal] = {}
+    if all_refs and wanted_menu_ids:
+        ordered_refs = sorted(all_refs)
+        for start in range(0, len(ordered_refs), _ORDER_REF_CHUNK):
+            chunk = ordered_refs[start:start + _ORDER_REF_CHUNK]
+            for ref, menu_id, line_total in (
+                PosOrderLine.objects.filter(
+                    order__reference__in=chunk,
+                    menu_item_id__in=sorted(wanted_menu_ids),
+                ).values_list("order__reference", "menu_item_id", "line_total")
+            ):
+                key = (ref, menu_id)
+                line_totals[key] = line_totals.get(key, Decimal("0.00")) + Decimal(line_total or 0)
+
+    prices = {row["item_id"]: row.get("unit_price") for row in rows}
+    amounts: dict[int, Decimal] = {}
+    for item_id, refs in refs_by_item.items():
+        menu_id = menu_by_item.get(item_id)
+        amount = Decimal("0.00")
+        matched = False
+        if menu_id is not None:
+            for ref in refs:
+                value = line_totals.get((ref, menu_id))
+                if value is not None:
+                    amount += value
+                    matched = True
+        if matched:
+            amounts[item_id] = amount.quantize(MONEY, rounding=ROUND_HALF_UP)
+            continue
+        price = prices.get(item_id)
+        if price is None:
+            amounts[item_id] = Decimal("0.00")
+            continue
+        quantity = qty_by_item.get(item_id, Decimal("0.0000"))
+        amounts[item_id] = (quantity * price).quantize(MONEY, rounding=ROUND_HALF_UP)
+    return amounts
+
+
+def session_rows(*, session, search: str = "", count_results=None, item_ids=None):
     """The bin-card rows: one dict per item, every figure from the ledger.
 
     Columns follow the page exactly: opening, new stock, total, quantity sold,
@@ -1230,10 +1346,28 @@ def session_rows(*, session, search: str = "", count_results=None):
     ``count_results`` (item_id → {"physical": …, "discrepancy": …}) attaches
     the close-time physical count evidence while the session is being
     finalised; once closed, the frozen closing lines are read back instead.
+
+    ``item_ids`` restricts the computation to the given items (used by the
+    History panel, which needs one item's live line rather than the whole
+    page). Every figure is produced by exactly the same code either way, so a
+    restricted call can never disagree with the full bin card.
+
+    The query plan is deliberately flat — a fixed number of set-based queries
+    (openings, movements, catalog, POS lines, frozen counts) regardless of how
+    many items or transactions the page holds — because the previous per-row
+    lookups made one page load issue hundreds of round trips and time out.
     """
+    wanted_ids = None
+    if item_ids is not None:
+        wanted_ids = {int(pk) for pk in item_ids if pk is not None}
+        if not wanted_ids:
+            return []
+
     openings = {
-        row.item_id: row for row in session.opening_lines.select_related("item")
+        row.item_id: row for row in session.opening_lines.all()
     }
+    if wanted_ids is not None:
+        openings = {item_id: row for item_id, row in openings.items() if item_id in wanted_ids}
     comp_movements = {
         row.movement_id: row for row in BarStoreComplementary.objects.filter(session=session)
     }
@@ -1271,16 +1405,31 @@ def session_rows(*, session, search: str = "", count_results=None):
                 "sold_reversed": ZERO,
                 "returns_net": ZERO,
                 "_consumption": [],
+                "_menu_item_id": getattr(item, "direct_sale_menu_item_id", None),
             }
             buckets[item.pk] = row
         return row
 
-    for item_id, opening in openings.items():
-        bucket(opening.item)
+    movement_queryset = _session_movement_rows(session)
+    if wanted_ids is not None:
+        movement_queryset = movement_queryset.filter(item_id__in=sorted(wanted_ids))
+    movements = list(movement_queryset)
 
-    movements = list(_session_movement_rows(session))
+    # ONE catalog query for every item on the page (was: one per row).
+    items = _items_by_id(set(openings) | {movement.item_id for movement in movements})
+
+    for item_id in list(openings):
+        item = items.get(item_id)
+        if item is not None:
+            bucket(item)
+
     for movement in movements:
-        row = bucket(movement.item)
+        item = items.get(movement.item_id)
+        if item is None:
+            # A stock item that no longer resolves can never produce a bin-card
+            # row; its movement stays in the ledger untouched.
+            continue
+        row = bucket(item)
         delta = Decimal(movement.quantity_delta).quantize(QTY)
         if movement.id in comp_movements:
             row["complementary"] += -delta
@@ -1331,9 +1480,15 @@ def session_rows(*, session, search: str = "", count_results=None):
             row["total"] - row["quantity_sold"] - row["complementary"] - row["damage"]
             + row["adjustments_net"]
         )
-        item = StockItem.objects.filter(pk=row["item_id"]).select_related("direct_sale_menu_item").first()
+        item = items.get(row["item_id"])
         row["unit_price"] = _unit_price_for(item) if item is not None else None
-        row["sales_amount"] = _sales_amount_for(session, item, row.pop("_consumption"))
+
+    # ONE set of POS-line queries for the whole page (was: two per item).
+    amounts = _sales_amounts_for_rows(list(buckets.values()))
+    for row in buckets.values():
+        row["sales_amount"] = amounts.get(row["item_id"], Decimal("0.00"))
+        row.pop("_consumption", None)
+        row.pop("_menu_item_id", None)
         closing = physical_counts.get(row["item_id"])
         if closing is not None and closing.get("physical") is not None:
             row["physical_count"] = closing["physical"]
@@ -1374,9 +1529,9 @@ def session_summary(*, session, rows=None):
         for key, value in list(totals.items()):
             if key != "unit":
                 totals[key] = value.quantize(QTY)
-    reconciliations = BarStoreReconciliation.objects.filter(session=session)
-    complementary = BarStoreComplementary.objects.filter(session=session)
-    damages = BarStoreDamage.objects.filter(session=session)
+    # One query each: these rows are read three times below (count, net total
+    # and the detail list) and were previously re-queried for every read.
+    reconciliations = list(BarStoreReconciliation.objects.filter(session=session).order_by("pk"))
     discrepancy_net = sum(
         (Decimal(r.difference) for r in reconciliations), ZERO
     ).quantize(QTY)
@@ -1385,9 +1540,9 @@ def session_summary(*, session, rows=None):
         "per_unit": sorted(per_unit.values(), key=lambda t: t["unit"]),
         "sales_revenue": revenue.quantize(MONEY),
         "financial_summary": session_financial_summary(session=session),
-        "complementary_records": complementary.count(),
-        "damage_records": damages.count(),
-        "reconciliation_count": reconciliations.count(),
+        "complementary_records": BarStoreComplementary.objects.filter(session=session).count(),
+        "damage_records": BarStoreDamage.objects.filter(session=session).count(),
+        "reconciliation_count": len(reconciliations),
         "reconciliation_discrepancy_net": discrepancy_net,
         "reconciliation_detail": [
             {
@@ -1396,7 +1551,7 @@ def session_summary(*, session, rows=None):
                 "difference": r.difference, "category": r.category,
                 "reason": r.reason, "approved_by": r.approver_name,
             }
-            for r in reconciliations.order_by("pk")
+            for r in reconciliations
         ],
     }
 
@@ -1473,9 +1628,9 @@ def item_history(*, item, location, session=None, date_from=None, date_to=None):
         for open_session_row in open_sessions:
             if any(line["session_reference"] == open_session_row.reference for line in session_lines):
                 continue
-            for row in session_rows(session=open_session_row):
-                if row["item_id"] != item.pk:
-                    continue
+            # Only this item's live line is needed — the whole page used to be
+            # recomputed (and then filtered in Python) for one History click.
+            for row in session_rows(session=open_session_row, item_ids=[item.pk]):
                 session_lines.append({
                     "session_reference": open_session_row.reference,
                     "session_date": open_session_row.session_date,

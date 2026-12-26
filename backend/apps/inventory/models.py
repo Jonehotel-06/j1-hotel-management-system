@@ -334,6 +334,15 @@ class StockMovement(models.Model):
         indexes = [
             models.Index(fields=["item", "location", "occurred_at"]),
             models.Index(fields=["type", "occurred_at"]),
+            # The stock-account / bin-card window reads are
+            # ``location = <store> AND occurred_at >= start AND occurred_at < end``.
+            # Every existing index leads with ``item`` or ``type``, so MySQL had
+            # to walk the whole location (or table) and filter. This composite
+            # serves the exact window scan, for every item at once.
+            models.Index(
+                fields=["location", "occurred_at"],
+                name="inv_movement_loc_occurred_idx",
+            ),
         ]
 
     def save(self, *args, **kwargs):
